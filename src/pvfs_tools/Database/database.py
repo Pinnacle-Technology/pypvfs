@@ -13,7 +13,7 @@ from typing import List, Optional, Dict, Any
 from .models import ExperimentInformation, ExperimentChannelInformation, ChannelInformation, Annotation
 from ..Core.pvfs_binding import HighTime
 from .exceptions import DatabaseError, DatabaseConnectionError, TableError
-from contextlib import contextmanager
+from contextlib import contextmanager, closing
 
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker, Session
@@ -53,10 +53,8 @@ class ExperimentDatabase:
                 # Only create tables if the database is new (empty)
                 if not os.path.exists(self.filename) or os.path.getsize(self.filename) == 0:
                     self._create_tables()
-                # Force DELETE journal mode so all committed data resides in the
-                # main database file.  Some Linux distributions default to WAL,
-                # which stores recent writes in a separate -wal file that
-                # shutil.copy2 (used by PvfsDataFile._save_database) would miss.
+                # Keep extracted working databases self-contained. Snapshot
+                # publication also supports WAL via SQLite's backup API.
                 with self._engine.connect() as conn:
                     conn.execute(text("PRAGMA journal_mode=DELETE"))
                     conn.commit()
@@ -149,25 +147,16 @@ class ExperimentDatabase:
                 end_time_seconds = information.end_time.seconds if information.end_time else None
                 end_time_sub_seconds = information.end_time.subseconds if information.end_time else None
 
-                session.execute(text("""
-                    INSERT INTO experiment_information_table 
-                    (experiment_id, animal_id, researcher, start_time_seconds, start_time_sub_seconds,
-                     end_time_seconds, end_time_sub_seconds, timezone, is_dst, comments, num_channels)
-                    VALUES (:experiment_id, :animal_id, :researcher, :start_time_seconds, :start_time_sub_seconds,
-                            :end_time_seconds, :end_time_sub_seconds, :timezone, :is_dst, :comments, :num_channels)
-                """), {
-                    "experiment_id": "Experiment",
-                    "animal_id": information.name if information.name else "Animal",
-                    "researcher": "Test",
-                    "start_time_seconds": start_time_seconds,
-                    "start_time_sub_seconds": start_time_sub_seconds,
-                    "end_time_seconds": end_time_seconds,
-                    "end_time_sub_seconds": end_time_sub_seconds,
-                    "timezone": -6,
-                    "is_dst": 1,
-                    "comments": information.description,
-                    "num_channels": 0,
-                })
+                rows = session.execute(text("SELECT rowid FROM experiment_information_table")).all()
+                if len(rows) > 1:
+                    raise TableError("Ambiguous experiment information")
+                parameters = dict(name=information.name, comments=information.description,
+                                  start=start_time_seconds, start_sub=start_time_sub_seconds,
+                                  end=end_time_seconds, end_sub=end_time_sub_seconds)
+                if rows:
+                    session.execute(text("UPDATE experiment_information_table SET animal_id=:name, comments=:comments, start_time_seconds=:start, start_time_sub_seconds=:start_sub, end_time_seconds=:end, end_time_sub_seconds=:end_sub"), parameters)
+                else:
+                    session.execute(text("INSERT INTO experiment_information_table (experiment_id,animal_id,researcher,start_time_seconds,start_time_sub_seconds,end_time_seconds,end_time_sub_seconds,timezone,is_dst,comments,num_channels) VALUES('Experiment',:name,'Test',:start,:start_sub,:end,:end_sub,-6,1,:comments,0)"), parameters)
             return True
         except Exception as e:
             raise TableError(f"Failed to set experiment information: {e}")
@@ -293,6 +282,13 @@ class ExperimentDatabase:
         """
         try:
             with self.session() as session:
+                rows = self._catalog(session)
+                next_id = self._next_id(session, rows)
+                if channel_info.id != next_id or any(row['name'] == channel_info.name for row in rows):
+                    raise TableError("Channel ID or name is already reserved")
+                if any((row.get('pvfs_filename') or '', row['filename']) == (channel_info.pvfs_filename or '', channel_info.filename) for row in rows):
+                    raise TableError("Channel storage is already reserved")
+                session.connection().exec_driver_sql("SAVEPOINT channel_add")
                 row = session.execute(text("""
                     SELECT rowid FROM experiment_information_table ORDER BY rowid DESC LIMIT 1
                 """)).fetchone()
@@ -349,6 +345,10 @@ class ExperimentDatabase:
                     )
                     WHERE rowid = (SELECT MAX(rowid) FROM experiment_information_table)
                 """))
+                if 'is_deleted' in {r[1] for r in session.execute(text("PRAGMA table_info(experiment_channel_information_table)"))}:
+                    session.execute(text("UPDATE experiment_channel_information_table SET is_deleted=0 WHERE id=:id"), {'id': channel_id})
+                self._store_sequence(session, channel_id)
+                session.connection().exec_driver_sql("RELEASE channel_add")
             return True
         except Exception as e:
             raise TableError(f"Failed to add channel info: {e}")
@@ -439,171 +439,134 @@ class ExperimentDatabase:
             pass
 
     def load_from_file(self, filename: str) -> bool:
-        """Load database contents from a file into the current database.
-        
-        Args:
-            filename: Path to the source database file.
-            
-        Returns:
-            bool: True if successful, False otherwise.
-        """
-        try:
-            # Create a temporary connection to the source database
-            source_engine = create_engine(f"sqlite:///{filename}")
-            
-            # Get all tables from the source database
-            with source_engine.connect() as source_conn:
-                tables = source_conn.execute(text("""
-                    SELECT name FROM sqlite_master 
-                    WHERE type='table' AND name NOT LIKE 'sqlite_%'
-                """)).fetchall()
-                
-                # Copy data from each table
-                for (table_name,) in tables:
-                    # Get all data from the source table
-                    data = source_conn.execute(text(f"SELECT * FROM {table_name}")).fetchall()
-                    if data:
-                        # Get column names (PRAGMA table_info returns cid, name, type, ...; name is index 1)
-                        columns = [desc[1] for desc in source_conn.execute(text(f"PRAGMA table_info({table_name})")).fetchall()]
-                        
-                        # Insert data into the current database
-                        with self._engine.connect() as dest_conn:
-                            for row in data:
-                                dest_conn.execute(
-                                    text(f"INSERT INTO {table_name} ({','.join(columns)}) VALUES ({','.join([':' + col for col in columns])})"),
-                                    dict(zip(columns, row))
-                                )
-                            dest_conn.commit()
-            
+        """Replace this database with a complete SQLite snapshot, including extensions."""
+        if not self.in_memory and Path(filename).resolve() == Path(self.filename).resolve():
             return True
-        except Exception as e:
-            raise DatabaseError(f"Failed to load database from file: {e}")
+        with closing(sqlite3.connect(Path(filename).resolve().as_uri() + "?mode=ro", uri=True)) as source:
+            target = self._engine.raw_connection()
+            try:
+                source.backup(target.driver_connection)
+            finally:
+                target.close()
+        return True
 
     def save_to_file(self, filename: str) -> bool:
-        """Save the current database contents to a file.
-        
-        Args:
-            filename: Path to the destination database file.
-            
-        Returns:
-            bool: True if successful, False otherwise.
-        """
-        dest_engine = create_engine(f"sqlite:///{filename}")
+        """Snapshot all schema and data using SQLite backup (also safe with WAL)."""
+        if not self.in_memory and Path(filename).resolve() == Path(self.filename).resolve():
+            raise DatabaseError("Snapshot destination is the working database")
+        source = self._engine.raw_connection()
         try:
-            # Ensure source has all data visible (e.g. WAL checkpointed) before copy
-            with self._engine.connect() as source_sync:
-                source_sync.execute(text("PRAGMA wal_checkpoint(FULL)"))
-                source_sync.commit()
-            # Create destination engine and ensure it has the same schema (empty file has no tables)
-            self._create_tables_on_engine(dest_engine)
-
-            # Get all tables from the current database
-            with self._engine.connect() as source_conn:
-                tables = source_conn.execute(text("""
-                    SELECT name FROM sqlite_master 
-                    WHERE type='table' AND name NOT LIKE 'sqlite_%'
-                """)).fetchall()
-                
-                # Copy data from each table
-                for (table_name,) in tables:
-                    # Get all data from the source table
-                    data = source_conn.execute(text(f"SELECT * FROM {table_name}")).fetchall()
-                    if data:
-                        # Get column names (PRAGMA table_info returns cid, name, type, ...; name is index 1)
-                        columns = [desc[1] for desc in source_conn.execute(text(f"PRAGMA table_info({table_name})")).fetchall()]
-                        
-                        # Insert data into the destination database
-                        with dest_engine.connect() as dest_conn:
-                            for row in data:
-                                dest_conn.execute(
-                                    text(f"INSERT INTO {table_name} ({','.join(columns)}) VALUES ({','.join([':' + col for col in columns])})"),
-                                    dict(zip(columns, row))
-                                )
-                            dest_conn.commit()
-            
-            # Force destination file to be fully synced to disk (important on WSL/Linux
-            # where otherwise the file may not be durable before we read it back).
-            with dest_engine.connect() as sync_conn:
-                sync_conn.execute(text("PRAGMA synchronous=FULL"))
-                sync_conn.execute(text("PRAGMA wal_checkpoint(FULL)"))
-                sync_conn.commit()
-            
-            return True
-        except Exception as e:
-            raise DatabaseError(f"Failed to save database to file: {e}")
+            with closing(sqlite3.connect(filename)) as target:
+                source.driver_connection.backup(target)
+                if target.execute("PRAGMA integrity_check").fetchone() != ("ok",):
+                    raise DatabaseError("Invalid database snapshot")
         finally:
-            # Release all connections to the destination file so it can be deleted on Windows
-            dest_engine.dispose()
+            source.close()
+        return True
 
-    def get_channel_names(self) -> List[str]:
-        """Get a list of all channel names from the experiment_channel_information_table.
-        
-        Returns:
-            List[str]: List of channel names.
-        """
-        try:
-            with self.session() as session:
-                results = session.execute(text("""
-                    SELECT name FROM experiment_channel_information_table ORDER BY name
-                """)).fetchall()
-                return [row[0] for row in results]
-        except Exception as e:
-            raise TableError(f"Failed to get channel names: {e}")
+    @staticmethod
+    def _catalog(session):
+        if session.execute(text("SELECT 1 FROM sqlite_master WHERE name='pvfs_compacted_channels' COLLATE NOCASE")).first():
+            raise TableError("Experimental reserved-ID compact format is not supported")
+        rows = session.execute(text("SELECT * FROM experiment_channel_information_table ORDER BY id")).mappings().all()
+        storage = set()
+        for expected, row in enumerate(rows):
+            if type(row['id']) is not int or row['id'] != expected or expected >= 2147483647:
+                raise TableError("Channel IDs must be unique, dense integers starting at zero")
+            flag = row.get('is_deleted')
+            if flag is not None and (type(flag) is not int or flag not in (0, 1)):
+                raise TableError("Invalid channel deletion flag")
+            key = (row.get('pvfs_filename') or '', row.get('filename'))
+            if not row.get('name') or not key[1] or key in storage:
+                raise TableError("Missing or shared channel storage")
+            storage.add(key)
+        counts = session.execute(text("SELECT num_channels FROM experiment_information_table")).all()
+        if (len(counts) != 1 and (rows or counts)) or (counts and (type(counts[0][0]) is not int or counts[0][0] != len(rows))):
+            raise TableError("Recording channel count does not match its catalog")
+        return rows
 
-    def get_channel_info(self, name: str) -> Optional[ChannelInformation]:
-        """Get all information for a specific channel by name.
-        
-        Args:
-            name: Name of the channel to look up.
-            
-        Returns:
-            Optional[ChannelInformation]: Channel information if found, None otherwise.
-        """
-        try:
-            with self.session() as session:
-                result = session.execute(text("""
-                    SELECT * FROM experiment_channel_information_table 
-                    WHERE name = :name
-                """), {"name": name}).fetchone()
-                
-                if not result:
-                    return None
+    @staticmethod
+    def _next_id(session, rows):
+        last = len(rows) - 1
+        if session.execute(text("SELECT 1 FROM sqlite_master WHERE name='pvfs_channel_sequence' COLLATE NOCASE")).first():
+            sequence = session.execute(text("SELECT singleton,last_channel_id FROM pvfs_channel_sequence")).all()
+            if (len(sequence) != 1 or sequence[0][0] != 1 or type(sequence[0][1]) is not int
+                    or not -1 <= sequence[0][1] <= 2147483646):
+                raise TableError("Invalid channel sequence")
+            last = max(last, sequence[0][1])
+        if last + 1 != len(rows) or last >= 2147483646:
+            raise TableError("Cannot append without reusing an ID or creating an unsupported gap")
+        return last + 1
 
-                # Convert database format to HighTime objects
-                start_time = HighTime(
-                    result.start_time_seconds,
-                    float(result.start_time_sub_seconds)
-                ) if result.start_time_seconds is not None else None
+    def next_channel_id(self):
+        with self.session() as session:
+            return self._next_id(session, self._catalog(session))
 
-                end_time = HighTime(
-                    result.end_time_seconds,
-                    float(result.end_time_sub_seconds)
-                ) if result.end_time_seconds is not None else None
+    @staticmethod
+    def _store_sequence(session, channel_id):
+        session.execute(text("CREATE TABLE IF NOT EXISTS pvfs_channel_sequence (singleton INTEGER PRIMARY KEY CHECK(singleton=1), last_channel_id INTEGER NOT NULL CHECK(last_channel_id BETWEEN -1 AND 2147483646))"))
+        result = session.execute(text("UPDATE pvfs_channel_sequence SET last_channel_id=:id WHERE singleton=1"), {'id': channel_id})
+        if result.rowcount == 0:
+            session.execute(text("INSERT INTO pvfs_channel_sequence(singleton,last_channel_id) VALUES(1,:id)"), {'id': channel_id})
+        elif result.rowcount != 1:
+            raise TableError("Ambiguous channel sequence")
 
-                # data_rate_float, low_range, high_range stored as REAL in DB; model uses str
-                def _num_to_str(v):
-                    if v is None:
-                        return None
-                    return str(v) if not isinstance(v, str) else v
+    @staticmethod
+    def _channel_model(row):
+        values = dict(row)
+        for field in ('data_rate_float', 'low_range', 'high_range'):
+            if values.get(field) is not None:
+                values[field] = str(values[field])
+        for field in ('start_time', 'end_time'):
+            seconds = values.get(field + '_seconds')
+            values[field] = HighTime(seconds, float(values.get(field + '_sub_seconds') or 0)) if seconds is not None else None
+        values['is_deleted'] = values.get('is_deleted') == 1
+        return ChannelInformation(**values)
 
-                return ChannelInformation(
-                    name=result.name,
-                    id=result.id,
-                    type=result.type,
-                    filename=result.filename,
-                    comments=result.comments,
-                    unit=result.unit,
-                    data_rate=result.data_rate,
-                    data_rate_float=_num_to_str(result.data_rate_float),
-                    start_time=start_time,
-                    end_time=end_time,
-                    device_name=result.device_name,
-                    pvfs_filename=result.pvfs_filename,
-                    low_range=_num_to_str(result.low_range),
-                    high_range=_num_to_str(result.high_range)
-                )
-        except Exception as e:
-            raise TableError(f"Failed to get channel information: {e}")
+    def get_channels(self, include_deleted=False):
+        with self.session() as session:
+            return [self._channel_model(row) for row in self._catalog(session)
+                    if include_deleted or row.get('is_deleted') != 1]
+
+    def get_channel_names(self, include_deleted=False) -> List[str]:
+        # Preserve the public alphabetical ordering; IDs govern internal iteration.
+        return sorted(row.name for row in self.get_channels(include_deleted))
+
+    def get_channel_info(self, name: str, include_deleted=False) -> Optional[ChannelInformation]:
+        matches = [row for row in self.get_channels(include_deleted) if row.name == name]
+        if len(matches) > 1:
+            raise TableError(f"Ambiguous channel name: {name}")
+        return matches[0] if matches else None
+
+    def get_channel_info_by_id(self, channel_id: int, include_deleted=False):
+        if type(channel_id) is not int:
+            raise TableError("Channel ID must be an integer")
+        return next((row for row in self.get_channels(include_deleted) if row.id == channel_id), None)
+
+    def mark_channels_deleted(self, expected_storage):
+        """Update only tombstones; the caller publishes and rolls back the snapshot."""
+        with self.session() as session:
+            rows = self._catalog(session)
+            for channel_id, stem in expected_storage.items():
+                if (type(channel_id) is not int or not 0 <= channel_id < len(rows)
+                        or rows[channel_id]['filename'] != stem):
+                    raise TableError("Selected channel or storage has changed")
+            if all(rows[i].get('is_deleted') == 1 for i in expected_storage):
+                return False
+            columns = {row[1] for row in session.execute(text("PRAGMA table_info(experiment_channel_information_table)"))}
+            # Explicit BEGIN keeps ALTER TABLE inside the rollback boundary in sqlite3 legacy mode.
+            session.connection().exec_driver_sql("SAVEPOINT channel_deletion")
+            try:
+                if 'is_deleted' not in columns:
+                    session.execute(text("ALTER TABLE experiment_channel_information_table ADD COLUMN is_deleted INTEGER NOT NULL DEFAULT 0 CHECK(is_deleted IN (0,1))"))
+                for channel_id, stem in expected_storage.items():
+                    session.execute(text("UPDATE experiment_channel_information_table SET is_deleted=1 WHERE id=:id AND filename=:stem"), {'id': channel_id, 'stem': stem})
+                session.connection().exec_driver_sql("RELEASE channel_deletion")
+            except Exception:
+                session.connection().exec_driver_sql("ROLLBACK TO channel_deletion")
+                session.connection().exec_driver_sql("RELEASE channel_deletion")
+                raise
+        return True
 
     def get_channel_annotations(self, channel_id: int) -> List[Annotation]:
         """Get all annotations for a specific channel.
@@ -691,4 +654,4 @@ class ExperimentDatabase:
                     ))
                 return annotations
         except Exception as e:
-            raise TableError(f"Failed to get all annotations: {e}") 
+            raise TableError(f"Failed to get all annotations: {e}")

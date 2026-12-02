@@ -74,6 +74,7 @@ class IndexedDataFile:
             channel_name: Display name for the channel (e.g. EEG0); if None, uses filename
         """
         self._pvfs_file = pvfs_file
+        self._write_guard = None
         self._filename = filename
         self._channel_name = channel_name if channel_name is not None else filename
         self._header = IndexedHeader()
@@ -107,9 +108,13 @@ class IndexedDataFile:
         self._data_rate = 1.0
         
         if create:
-            self.create(pvfs_file, filename, overwrite)
+            if not self.create(pvfs_file, filename, overwrite):
+                self.close()
+                raise RuntimeError("Cannot create indexed channel storage")
         
-        self.open(pvfs_file, filename, async_cache, overwrite)
+        if not self.open(pvfs_file, filename, async_cache, overwrite):
+            self.close()
+            raise RuntimeError("Invalid indexed channel storage")
 
     def create(self, pvfs_file: PvfsFile, filename: str, overwrite: bool) -> bool:
         """Create a new indexed data file.
@@ -127,13 +132,10 @@ class IndexedDataFile:
         index_name = filename + self.INDEX_EXTENSION
         data_name = filename + self.DATA_EXTENSION
         
-        # Try to open the files to check if they exist
-        try:
-            file_handle = pvfs_file.open_file(filename)
-            if file_handle and not overwrite:
-                return False
-        except:
-            pass
+        if pvfs_file.read_only:
+            raise RuntimeError("Cannot create storage in a read-only recording")
+        if index_name in set(pvfs_file.get_file_list()) or data_name in set(pvfs_file.get_file_list()):
+            raise RuntimeError("Storage exists; use staged recording replacement")
             
         # Create empty files in the VFS (fcreate; create_file/PVFS_add expects a disk file to add)
         self._index_file = pvfs_file.fcreate(index_name)
@@ -155,7 +157,7 @@ class IndexedDataFile:
         self._has_appended_this_session = False
         
         # Write header
-        if not self.write_header(self._header):
+        if not self.write_header():
             return False
         # Reader expects timestamp entries to start at INDEX_HEADER_SIZE (1000)
         self._index_file.seek(self.INDEX_HEADER_SIZE)
@@ -215,6 +217,12 @@ class IndexedDataFile:
             self._data_file.close()
             self._data_file = None
 
+    def _check_writable(self):
+        if self._pvfs_file.read_only:
+            raise RuntimeError("Channel belongs to a read-only recording")
+        if self._write_guard:
+            self._write_guard()
+
     def write_header(self, lock: bool = True) -> bool:
         """Write the header information to the file.
         
@@ -236,6 +244,7 @@ class IndexedDataFile:
         Returns:
             bool: True if successful, False otherwise
         """
+        self._check_writable()
         if not self._index_file:
             return False
             
@@ -317,6 +326,8 @@ class IndexedDataFile:
             self._header.start_time = start_time
             self._header.end_time = end_time
             self._header.timestamp_interval_seconds = timestamp_interval
+            if data_rate > 0:
+                self._delta_time = HighTime.from_seconds(1.0 / data_rate)
             
             return True
             
@@ -337,6 +348,8 @@ class IndexedDataFile:
         # Calculate number of indices
         info = self._index_file.get_file_info()
         file_size = info.size
+        if file_size < self.INDEX_HEADER_SIZE or (file_size - self.INDEX_HEADER_SIZE) % self.TIMESTAMP_SIZE:
+            raise RuntimeError("Truncated channel index")
         n = (file_size - self.INDEX_HEADER_SIZE) // self.TIMESTAMP_SIZE
         
         read_location = self.INDEX_HEADER_SIZE
@@ -348,6 +361,10 @@ class IndexedDataFile:
         for i in range(n):
             # Read timestamp and data location
             timestamp, data_location = self._read_timestamp(read_location)
+            if timestamp is None:
+                raise RuntimeError("Invalid timestamp in channel index")
+            if data_location < 0 or data_location + 32 > self._data_file.get_file_info().size:
+                raise RuntimeError("Channel index points outside its data member")
             
             if timestamp is not None:
                 count += 1
@@ -485,6 +502,27 @@ class IndexedDataFile:
         if not self._data_file or not self._index_file:
             return -1
         try:
+            # Reads and reopen leave the data cursor elsewhere; append always
+            # starts at EOF. Historical end markers have an empty payload CRC.
+            size = self._data_file.get_file_info().size
+            self._data_file.seek(size)
+            if size > 0 and self._pending_block_crc is None:
+                if not self._indices:
+                    raise RuntimeError("Cannot append to unindexed data")
+                begin = self._indices[-1].data_location + self.DATA_CHUNK_HEADER_SIZE_BEFORE_DATA
+                self._data_file.seek(begin)
+                crc = CRC32()
+                remaining = size - begin
+                if remaining < 0:
+                    raise RuntimeError("Invalid final data block")
+                while remaining:
+                    block = self._data_file.read(min(remaining, 65536))
+                    if not block:
+                        raise RuntimeError("Truncated final data block")
+                    crc.append_bytes(block)
+                    remaining -= len(block)
+                self._pending_block_crc = crc.get_crc()
+                self._data_file.seek(size)
             # 1) If not first block, write previous block's CRC to .idat (C++ order)
             if self._data_file.tell() > 0 and self._pending_block_crc is not None:
                 self._data_file.fwrite_uint32(self._pending_block_crc)
@@ -505,7 +543,8 @@ class IndexedDataFile:
             for v in float_list:
                 data_bytes = struct.pack('<f', v)
                 crc_calc.append_bytes(data_bytes)
-                self._data_file.write(data_bytes, 4)
+                if self._data_file.write(data_bytes, 4) != 4:
+                    raise RuntimeError("Failed to write sample")
             self._pending_block_crc = crc_calc.get_crc()
             self._data_file.flush()
             return 0
@@ -546,7 +585,7 @@ class IndexedDataFile:
 
         start_f = start_time.to_seconds()
         end_f = end_time.to_seconds()
-        if end_f <= start_f:
+        if end_f < start_f:
             return timestamps, values_out
 
         sample_rate = self.get_data_rate()
@@ -562,7 +601,7 @@ class IndexedDataFile:
         file_end_f = self._header.end_time.to_seconds()
         start_f = max(start_f, file_start_f)
         end_f = min(end_f, file_end_f)
-        if end_f <= start_f:
+        if end_f < start_f:
             return timestamps, values_out
 
         idat_info = self._data_file.get_file_info()
@@ -573,7 +612,7 @@ class IndexedDataFile:
             for i, entry in enumerate(self._indices):
                 block_start_f = entry.start_time.to_seconds()
                 block_end_f = entry.end_time.to_seconds()
-                if block_end_f <= start_f or block_start_f >= end_f:
+                if block_end_f < start_f or block_start_f > end_f:
                     continue
 
                 data_loc = entry.data_location
@@ -591,7 +630,7 @@ class IndexedDataFile:
                 self._data_file.read(HEADER_BEFORE_DATA)
                 raw = self._data_file.read(n_floats * BYTES_PER_FLOAT)
                 if len(raw) != n_floats * BYTES_PER_FLOAT:
-                    continue
+                    raise RuntimeError("Truncated channel sample block")
                 vals = struct.unpack(f'<{n_floats}f', raw)
 
                 for j, v in enumerate(vals):
@@ -622,17 +661,10 @@ class IndexedDataFile:
         Returns:
             int: 0 on success, -1 on failure
         """
-        if not self._index_file or not self._data_file:
-            return -1
-        self._has_appended_this_session = True
-        result = self._write_block_to_idat(time, [value])
-        if result == 0 and time > self._header.end_time:
-            self._header.end_time = time
-            self.write_header()
-        return result
+        return self.append_block(time, [value])
 
     def append_block(self, start_time: HighTime, data_values: List[float]) -> int:
-        """Append a block of data points (one index entry, one .idat block).
+        """Append samples, splitting at the index timestamp interval.
         
         C++ layout: index entry points to block start in .idat; block = 32-byte header + N floats.
         
@@ -643,6 +675,7 @@ class IndexedDataFile:
         Returns:
             int: 0 on success, -1 on failure
         """
+        self._check_writable()
         if not self._index_file or not self._data_file or not data_values:
             return -1
 
@@ -663,9 +696,14 @@ class IndexedDataFile:
         self.write_header()
 
         self._has_appended_this_session = True
-        result = self._write_block_to_idat(start_time, data_values)
-        if result < 0:
-            return -1
+        self._end_timestamp_block_written = False
+        # Sirenia's reader searches periodic timestamps. Bound the span of each
+        # sequence even when the Python caller supplies one large block.
+        chunk_size = max(1, int(self.get_data_rate() * self._header.timestamp_interval_seconds))
+        for offset in range(0, len(data_values), chunk_size):
+            time = HighTime.from_seconds(start_time.to_seconds() + offset / self.get_data_rate())
+            if self._write_block_to_idat(time, data_values[offset:offset + chunk_size]) < 0:
+                return -1
         return 0
 
     def get_data_rate(self) -> float:
@@ -682,8 +720,12 @@ class IndexedDataFile:
         Args:
             data_rate: New data rate in Hz
         """
+        self._check_writable()
+        if not math.isfinite(data_rate) or data_rate <= 0:
+            raise ValueError("Data rate must be finite and positive")
         self._header.data_rate = data_rate
         self._data_rate = data_rate
+        self._delta_time = HighTime.from_seconds(1.0 / data_rate)
         self.write_header()
 
     def get_channel_name(self) -> str:
@@ -744,13 +786,23 @@ class IndexedDataFile:
         Args:
             synchronous: Whether to wait for flush to complete
         """
+        if self._pvfs_file.read_only:
+            return
         if self._has_appended_this_session and not self._end_timestamp_block_written:
+            self._check_writable()
             end_time = self._header.end_time
             if end_time is not None and (end_time.seconds != 0 or end_time.subseconds != 0.0):
-                if self._write_block_to_idat(end_time, []) == 0:
+                # A sequence boundary is one sample interval past its last
+                # sample. Sirenia derives sample spacing from adjacent stamps.
+                boundary = HighTime.from_seconds(end_time.to_seconds() + 1.0 / self.get_data_rate())
+                if self._write_block_to_idat(boundary, []) == 0:
                     self._end_timestamp_block_written = True
                     self.write_header()
+                else:
+                    raise RuntimeError("Failed to finalize indexed data")
         if self._index_file:
-            self._index_file.flush()
+            self._index_file.flush(commit=synchronous)
         if self._data_file:
-            self._data_file.flush()
+            self._data_file.flush(commit=synchronous)
+        if self._has_appended_this_session:
+            self._read_all_indices()

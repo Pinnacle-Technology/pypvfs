@@ -6,7 +6,10 @@ similar to the C++ PVFSDataFile class but adapted for Python use.
 """
 
 import os
-import shutil
+import tempfile
+import threading
+import math
+from sqlalchemy import text
 import time
 import uuid
 from pathlib import Path
@@ -43,10 +46,17 @@ class PvfsDataFile:
         self._read_only = read_only
         self._pvfs = None
         self._database = None
-        self._indexed_data_files: Dict[str, IndexedDataFile] = {}
-        self._video_files: Dict[str, VideoDataFile] = {}
+        self._indexed_data_files: Dict[int, IndexedDataFile] = {}
+        self._video_files: Dict[int, VideoDataFile] = {}
         self._search_paths: List[Path] = []
         self._unique_id = str(uuid.uuid4())
+        self._mutation_lock = threading.RLock()
+        self._file_uuid = None
+        self._sources = {}
+        self._segments = []
+        self._ancestors = set()
+        self.last_error = None
+        self.recovery_directory = None
         self._temp_db_path: Optional[str] = None
         self._owns_temp_db: bool = False
         
@@ -83,6 +93,7 @@ class PvfsDataFile:
                 print("  - Failed to create PVFS file object")
                 return False
             
+            self._file_uuid = self._pvfs.initialize_file_uuid()
             # Create in-memory database (like the C++ implementation)
             pvfs_dir = Path(filename).parent
             temp_db_path = str((pvfs_dir / f"temp_{self._unique_id}.db3").absolute())
@@ -136,6 +147,10 @@ class PvfsDataFile:
             return False
         
         try:
+            with open(filename, 'rb') as header:
+                prefix = header.read(8)
+            if len(prefix) != 8 or prefix[:4] != b'PVFS' or prefix[4] == 5:
+                raise RuntimeError("Unsupported PVFS recording signature/version (PVFC/PVF2 are not supported)")
             # Try to open the PVFS file
             self._pvfs = PvfsFile.open(filename, read_only=self._read_only)
             if not self._pvfs:
@@ -149,15 +164,19 @@ class PvfsDataFile:
             # Add the directory to search paths
             self.add_search_path(file_path.parent)
             
-            # Load database
+            self._file_uuid = self._pvfs.file_uuid
             if not self._load_database():
-                return False
-            
-            # Open channels
-            return self._open_channels(filename)
+                raise RuntimeError("No valid experiment database found")
+            self._database.get_channels(include_deleted=True)
+            self._load_segments()
+            if not self._open_channels(filename):
+                raise RuntimeError("Cannot open every active channel")
+            self.last_error = None
+            return True
             
         except Exception as e:
-            print(f"Error opening PVFS file: {e}")
+            self.last_error = str(e)
+            self._discard()
             return False
     
     def close(self):
@@ -191,6 +210,10 @@ class PvfsDataFile:
             for video in self._video_files.values():
                 video.close()
             self._video_files.clear()
+            for source in self._sources.values():
+                source.close()
+            self._sources.clear()
+            self._segments.clear()
 
             # Close the database first so temp files are released (required before remove on Windows)
             if self._database:
@@ -210,6 +233,7 @@ class PvfsDataFile:
                 self._pvfs.close()
                 self._pvfs = None
 
+            self._file_uuid = None
             return True
 
         except Exception as e:
@@ -232,158 +256,313 @@ class PvfsDataFile:
         for indexed_file in self._indexed_data_files.values():
             if indexed_file:
                 indexed_file.flush(synchronous)
-        # Sync experiment and channel timestamps from index headers so saved DB has correct times
-        if self._database and self._indexed_data_files:
-            latest_end = None
-            earliest_start = None
-            for ch_name, idf in self._indexed_data_files.items():
-                if not idf:
+        # Only edited streams contribute metadata updates. Merely opening a
+        # historical file must not rewrite its channel type or original index.
+        if self._database:
+            for channel_id, channel in self._indexed_data_files.items():
+                if not getattr(channel, '_has_appended_this_session', False):
                     continue
-                start_ht = idf.get_start_time()
-                end_ht = idf.get_end_time()
-                try:
-                    self._database.update_channel_start_time(ch_name, start_ht)
-                    self._database.update_channel_end_time(ch_name, end_ht)
-                except Exception:
-                    pass
-                if latest_end is None or end_ht.seconds + end_ht.subseconds > latest_end.seconds + latest_end.subseconds:
-                    latest_end = end_ht
-                if earliest_start is None or start_ht.seconds + start_ht.subseconds < earliest_start.seconds + earliest_start.subseconds:
-                    earliest_start = start_ht
-            if latest_end is not None:
-                try:
-                    self._database.update_experiment_end_time(latest_end)
-                except Exception:
-                    pass
-            if earliest_start is not None:
-                try:
-                    self._database.update_experiment_start_time(earliest_start)
-                except Exception:
-                    pass
+                with self._database.session() as session:
+                    start, end = channel.get_start_time(), channel.get_end_time()
+                    session.execute(text("UPDATE experiment_channel_information_table SET start_time_seconds=:s, start_time_sub_seconds=:ss, end_time_seconds=:e, end_time_sub_seconds=:es WHERE id=:id"),
+                                    dict(id=channel_id, s=start.seconds, ss=start.subseconds, e=end.seconds, es=end.subseconds))
+            rows = self._database.get_channels(include_deleted=True)
+            starts = [r.start_time for r in rows if r.start_time is not None and r.start_time.to_seconds() != 0]
+            ends = [r.end_time for r in rows if r.end_time is not None]
+            if starts:
+                self._database.update_experiment_start_time(min(starts, key=lambda t: t.to_seconds()))
+            if ends:
+                self._database.update_experiment_end_time(max(ends, key=lambda t: t.to_seconds()))
         if not self._save_database(commit=synchronous):
             raise RuntimeError("Failed to save the PVFS database")
 
     
-    def create_channel(self, channel_name: str, data_rate: float = 1.0, 
-                      data_type: int = 1, unit: str = "uV") -> Optional[IndexedDataFile]:
-        """Create a new data channel in the PVFS file.
-        
-        Args:
-            channel_name: Name of the channel
-            data_rate: Data rate in samples per second
-            data_type: Type of data (1 for regular data)
-            unit: Unit of measurement
-            
-        Returns:
-            IndexedDataFile: The created indexed data file, or None if failed
-        """
+    def _discard(self):
+        """Release a failed open without saving any metadata or index changes."""
+        previous = self._read_only
+        self._read_only = True
+        try:
+            self.close()
+        finally:
+            self._read_only = previous
+
+    def _require_writable(self):
         if not self._pvfs or self._read_only:
-            return None
-        
+            raise RuntimeError("Recording is closed or read-only")
+        if self.recovery_directory:
+            raise RuntimeError("Recording requires recovery: " + self.recovery_directory)
+
+    def _guard_channel(self, channel_id, stem):
+        self._require_writable()
+        row = self._database.get_channel_info_by_id(channel_id, include_deleted=True)
+        if row is None or row.is_deleted or row.filename != stem:
+            raise RuntimeError("Channel was deleted or its storage was replaced")
+
+    def _publish_metadata(self, mutation):
+        """Publish a metadata change; restore both old members on reported failure.
+
+        This is not a power-loss transaction. If restoration itself fails, retain
+        recovery snapshots and prohibit further writes.
+        """
+        self._require_writable()
+        directory = Path(tempfile.mkdtemp(prefix='pvfs_recovery_', dir=Path(self._filepath).parent))
+        working = directory / 'working.db3'
+        members = [self.EXPERIMENT_DB_FILENAME, self.EXPERIMENT_DB_BACKUP_FILENAME]
+        attempted = False
         try:
-            # id starts at 0; filename = name + str(id) (e.g. EEG0 -> EEG00) for PVFS file blocks
-            channel_id = len(self._indexed_data_files)
-            file_base = channel_name + str(channel_id)
-            indexed_file = IndexedDataFile(
-                self._pvfs, file_base, create=True, channel_name=channel_name
-            )
-            if not indexed_file._index_file or not indexed_file._data_file:
+            self._database.save_to_file(str(working))
+            for member in members:
+                self._pvfs.extract(member, str(directory / member))
+            result = mutation()
+            attempted = True
+            if not self._save_database():
+                raise RuntimeError("Failed to publish recording metadata")
+            return result
+        except Exception as failure:
+            try:
+                if working.exists():
+                    self._database.load_from_file(str(working))
+                if attempted:
+                    for member in members:
+                        self._pvfs.overwrite(member, str(directory / member))
+                        handle = self._pvfs.fopen(member)
+                        try:
+                            handle.flush(commit=True)
+                        finally:
+                            handle.close()
+            except Exception as recovery:
+                self.recovery_directory = str(directory)
+                self._read_only = True
+                raise RuntimeError(f"Metadata restoration failed; snapshots retained at {directory}: {recovery}") from failure
+            raise
+        finally:
+            if self.recovery_directory != str(directory):
+                for child in directory.iterdir():
+                    child.unlink()
+                directory.rmdir()
+
+    def create_channel(self, channel_name: str, data_rate: float = 1.0,
+                       data_type: int = 1, unit: str = "uV") -> Optional[IndexedDataFile]:
+        """Append a channel with a persistent, never-reused numeric ID."""
+        with self._mutation_lock:
+            candidate = None
+            try:
+                self._require_writable()
+                self.flush()
+                rows = self._database.get_channels(include_deleted=True)
+                if not channel_name or '\x00' in channel_name or any(row.name == channel_name for row in rows):
+                    raise ValueError("Channel name is empty or reserved")
+                channel_id = self._database.next_channel_id()
+                stem = channel_name + str(channel_id)
+                self._check_storage_available(stem)
+                candidate = IndexedDataFile(self._pvfs, stem, create=True, channel_name=channel_name)
+                candidate.set_data_rate(data_rate)
+                candidate._header.data_type = data_type
+                candidate.write_header()
+                candidate.flush(True)
+                info = ChannelInformation(name=channel_name, id=channel_id, type=data_type,
+                    filename=stem, unit=unit, data_rate=int(data_rate), data_rate_float=str(data_rate),
+                    device_name="test:000", pvfs_filename="", comments=f"Channel {channel_name}",
+                    start_time=HighTime(0, 0.0), end_time=HighTime(0, 0.0), low_range="-50.0", high_range="50.0")
+                self._publish_metadata(lambda: self._database.add_channel_info(info))
+                candidate._write_guard = lambda: self._guard_channel(channel_id, stem)
+                self._indexed_data_files[channel_id] = candidate
+                return candidate
+            except Exception as error:
+                if candidate:
+                    candidate.close()
+                self.last_error = str(error)
                 return None
-            
-            indexed_file.set_data_rate(data_rate)
-            self._indexed_data_files[channel_name] = indexed_file
-            
-            if self._database:
-                channel_info = ChannelInformation(
-                    name=channel_name,
-                    id=channel_id,
-                    type=data_type,
-                    filename=file_base,
-                    comments=f"Channel {channel_name}",
-                    unit=unit,
-                    data_rate=int(data_rate),
-                    data_rate_float=str(data_rate),
-                    device_name="test:000",  # simulated data channels
-                    pvfs_filename="",  # leave blank by convention
-                    start_time=HighTime(0, 0.0),
-                    end_time=HighTime(0, 0.0),
-                    low_range="-50.0",   # standard EEG simulated sine ±50 uV
-                    high_range="50.0",
-                )
-                self._database.add_channel_info(channel_info)
-            
-            return indexed_file
-            
-        except Exception as e:
-            print(f"Error creating channel {channel_name}: {e}")
+
+    def _check_storage_available(self, stem):
+        names = [stem + ext for ext in ('.index', '.idat', '_index', '_frames')]
+        if any(len(name.encode('utf-8')) >= 256 for name in names):
+            raise ValueError("PVFS member name is too long")
+        reserved = {row.filename for row in self._database.get_channels(include_deleted=True)}
+        if stem in reserved:
+            raise ValueError("Channel storage is reserved")
+        for source in [self._pvfs] + [source._pvfs for source in self._sources.values()]:
+            present = set(source.get_file_list())
+            if any(name in present for name in names):
+                raise ValueError("Channel storage already exists")
+        for source in self._sources.values():
+            if stem in {row.filename for row in source.get_channels(include_deleted=True)}:
+                raise ValueError("Channel storage is reserved in a member catalog")
+
+    def _open_source(self, filename):
+        requested = Path(filename)
+        candidates = [requested] if requested.is_absolute() else [Path(self._filepath).parent / requested]
+        candidates += [folder / requested.name for folder in self._search_paths]
+        path = next((p.resolve() for p in candidates if p.is_file()), None)
+        if path is None:
+            raise FileNotFoundError(f"Missing recording member: {filename}")
+        if path == Path(self._filepath).resolve() or path in self._ancestors:
+            raise RuntimeError("Cyclic recording ownership")
+        if path not in self._sources:
+            source = PvfsDataFile(read_only=True)
+            source._ancestors = self._ancestors | {Path(self._filepath).resolve()}
+            if not source.open(str(path)):
+                raise RuntimeError(f"Cannot open {path}: {source.last_error}")
+            self._sources[path] = source
+        return self._sources[path]
+
+    def _load_segments(self):
+        with self._database.session() as session:
+            if not session.execute(text("SELECT 1 FROM sqlite_master WHERE name='experiment_file_time_segment_table'")).first():
+                return
+            rows = session.execute(text("SELECT * FROM experiment_file_time_segment_table")).mappings().all()
+        segments = []
+        for row in rows:
+            start = row['start_time_seconds'] + float(row['start_time_sub_seconds'])
+            end = row['end_time_seconds'] + float(row['end_time_sub_seconds'])
+            if not math.isfinite(start) or not math.isfinite(end) or end <= start:
+                raise RuntimeError("Invalid segment time range")
+            expected = row.get('header_file_uuid')
+            if expected is None:
+                expected = row.get('file_uuid')
+            identity = uuid.UUID(expected) if expected is not None else None
+            if identity is not None and identity.int == 0:
+                raise RuntimeError("Invalid segment UUID")
+            source = self._open_source(row['filename'])
+            if identity is not None and source.file_uuid != identity:
+                raise RuntimeError("Segment UUID does not match its manifest")
+            segments.append((start, end, source, identity))
+        segments.sort(key=lambda item: item[0])
+        if any(left[1] > right[0] for left, right in zip(segments, segments[1:])):
+            raise RuntimeError("Overlapping segment ranges")
+        self._segments = segments
+
+    def get_channels(self, include_deleted=False):
+        return self._database.get_channels(include_deleted) if self._database else []
+
+    def get_channel_names(self, include_deleted=False) -> List[str]:
+        return self._database.get_channel_names(include_deleted) if self._database else []
+
+    def get_channel_info(self, channel_name: str, include_deleted=False):
+        return self._database.get_channel_info(channel_name, include_deleted) if self._database else None
+
+    def get_channel_info_by_id(self, channel_id: int, include_deleted=False):
+        return self._database.get_channel_info_by_id(channel_id, include_deleted) if self._database else None
+
+    def open_channel(self, channel_name: str):
+        row = self.get_channel_info(channel_name)
+        return self.open_channel_by_id(row.id) if row else None
+
+    def open_channel_by_id(self, channel_id: int):
+        row = self.get_channel_info_by_id(channel_id, include_deleted=True)
+        if row is None:
             return None
-    
-    def open_channel(self, channel_name: str) -> Optional[IndexedDataFile]:
-        """Open an existing data channel.
-        
-        Args:
-            channel_name: Name of the channel to open
-            
-        Returns:
-            IndexedDataFile: The opened indexed data file, or None if failed
+        if row.is_deleted:
+            raise RuntimeError(f"Channel {channel_id} is deleted")
+        cached = self._indexed_data_files.get(channel_id) or self._video_files.get(channel_id)
+        if cached:
+            return cached
+        source = self._pvfs
+        if row.pvfs_filename:
+            owner = self._open_source(row.pvfs_filename)
+            # IDs are local to each recording. Legacy external references store
+            # the owner filename and storage stem, not the owner's numeric ID.
+            matches = [item for item in owner.get_channels() if item.filename == row.filename]
+            if len(matches) != 1 or matches[0].type != row.type:
+                raise RuntimeError("External channel mapping does not match")
+            source = owner._pvfs
+        members = set(source.get_file_list())
+        stem = row.filename
+        if stem + '.index' in members and stem + '.idat' in members:
+            channel = IndexedDataFile(source, stem, channel_name=row.name)
+            if not channel._index_file or not channel._data_file:
+                raise RuntimeError(f"Cannot open channel {channel_id}")
+            channel.data_type = row.type  # Runtime type; leave the stored header unchanged.
+            channel._write_guard = lambda: self._guard_channel(channel_id, stem)
+            self._indexed_data_files[channel_id] = channel
+        elif stem + '_index' in members and stem + '_frames' in members:
+            channel = VideoDataFile(source, stem)
+            self._video_files[channel_id] = channel
+        elif self._segments and not row.pvfs_filename:
+            from .segmented_data_file import SegmentedChannel
+            channel = SegmentedChannel(self, row)
+            self._indexed_data_files[channel_id] = channel
+        else:
+            raise RuntimeError(f"Missing or unsupported storage for channel {channel_id}: {stem}")
+        return channel
+
+    def delete_channel(self, channel_id: int, *, expected_storage=None):
+        return self.delete_channels([channel_id], expected_storage=expected_storage)
+
+    def delete_channels(self, channel_ids, *, expected_storage=None):
+        """Hide channels without removing rows, names, payloads or annotations.
+
+        expected_storage maps IDs to previously observed stems, protecting stale selections.
         """
-        if not self._pvfs:
-            return None
-        
-        if channel_name in self._indexed_data_files:
-            return self._indexed_data_files[channel_name]
-        
-        try:
-            # PVFS file blocks use filename (e.g. EEG00), not channel name (EEG0)
-            file_base = channel_name
-            if self._database:
-                info = self._database.get_channel_info(channel_name)
-                if info and (info.filename or "").strip():
-                    file_base = info.filename.strip()
-            indexed_file = IndexedDataFile(
-                self._pvfs, file_base, channel_name=channel_name
-            )
-            if indexed_file.open(self._pvfs, file_base):
-                self._indexed_data_files[channel_name] = indexed_file
-                return indexed_file
-        except Exception as e:
-            print(f"Error opening channel {channel_name}: {e}")
-        
-        return None
-    
-    def get_channel_names(self) -> List[str]:
-        """Get list of available channel names.
-        
-        Returns:
-            List[str]: List of channel names
+        with self._mutation_lock:
+            self._require_writable()
+            targets = {}
+            for channel_id in channel_ids:
+                row = self.get_channel_info_by_id(channel_id, include_deleted=True)
+                if row is None:
+                    raise ValueError(f"Unknown channel ID: {channel_id}")
+                stem = expected_storage[channel_id] if expected_storage is not None else row.filename
+                if stem != row.filename:
+                    raise RuntimeError("Selected channel storage has changed")
+                targets[channel_id] = stem
+            if not targets or all(self.get_channel_info_by_id(i, True).is_deleted for i in targets):
+                return True
+            self.flush()
+            self._publish_metadata(lambda: self._database.mark_channels_deleted(targets))
+            for channel_id in targets:
+                channel = self._indexed_data_files.pop(channel_id, None) or self._video_files.pop(channel_id, None)
+                if channel:
+                    channel.close()
+            return True
+
+    def replace_channel(self, channel_id, start_time, values, *, expected_storage=None):
+        """Stage scalar samples, then publish a new storage stem at the same ID.
+
+        Old members remain allocated. Physical compaction is a separate operation.
+        Segmented/external payload replacement is deliberately unsupported.
         """
-        if not self._database:
-            return []
-        
-        try:
-            return self._database.get_channel_names()
-        except Exception as e:
-            print(f"Error getting channel names: {e}")
-            return []
-    
-    def get_channel_info(self, channel_name: str) -> Optional[ChannelInformation]:
-        """Get information about a specific channel.
-        
-        Args:
-            channel_name: Name of the channel
-            
-        Returns:
-            ChannelInformation: Channel information, or None if not found
-        """
-        if not self._database:
-            return None
-        
-        try:
-            return self._database.get_channel_info(channel_name)
-        except Exception as e:
-            print(f"Error getting channel info for {channel_name}: {e}")
-            return None
-    
+        with self._mutation_lock:
+            self._require_writable()
+            row = self.get_channel_info_by_id(channel_id)
+            if row is None or row.pvfs_filename or self._segments or channel_id in self._video_files:
+                raise ValueError("Replacement requires a local active indexed channel")
+            if expected_storage is not None and row.filename != expected_storage:
+                raise RuntimeError("Selected channel storage has changed")
+            self.flush()
+            stem = 'pypvfs_' + uuid.uuid4().hex
+            self._check_storage_available(stem)
+            candidate = None
+            try:
+                candidate = IndexedDataFile(self._pvfs, stem, create=True, channel_name=row.name)
+                candidate.set_data_rate(float(row.data_rate_float or row.data_rate))
+                candidate._header.data_type = row.type
+                if candidate.append_block(start_time, values) != 0:
+                    raise RuntimeError("Failed to stage channel samples")
+                candidate.flush(True)
+                def publish():
+                    self._guard_channel(channel_id, row.filename)
+                    with self._database.session() as session:
+                        start, end = candidate.get_start_time(), candidate.get_end_time()
+                        result = session.execute(text("UPDATE experiment_channel_information_table SET filename=:stem, start_time_seconds=:s, start_time_sub_seconds=:ss, end_time_seconds=:e, end_time_sub_seconds=:es WHERE id=:id AND filename=:old"),
+                            dict(stem=stem, id=channel_id, old=row.filename, s=start.seconds, ss=start.subseconds, e=end.seconds, es=end.subseconds))
+                        if result.rowcount != 1:
+                            raise RuntimeError("Channel changed during replacement")
+                self._publish_metadata(publish)
+            except Exception:
+                if candidate:
+                    candidate.close()
+                raise
+            old = self._indexed_data_files.pop(channel_id, None)
+            if old:
+                old.close()
+            candidate._write_guard = lambda: self._guard_channel(channel_id, stem)
+            self._indexed_data_files[channel_id] = candidate
+            return candidate
+
+    @property
+    def file_uuid(self):
+        return self._file_uuid
+
     def set_experiment_info(self, name: str, description: str = "", 
                            start_time: Optional[HighTime] = None,
                            end_time: Optional[HighTime] = None) -> bool:
@@ -398,7 +577,7 @@ class PvfsDataFile:
         Returns:
             bool: True if successful, False otherwise
         """
-        if not self._database:
+        if not self._database or self._read_only:
             return False
         
         try:
@@ -422,7 +601,7 @@ class PvfsDataFile:
         *preferences* is a list of dicts, each with keys
         ``name``, ``type``, ``value``, ``ProductNumber``, ``SerialNumber``.
         """
-        if not self._database:
+        if not self._database or self._read_only:
             return False
         try:
             return self._database.set_device_preferences(preferences)
@@ -455,65 +634,26 @@ class PvfsDataFile:
             self._search_paths.append(path)
     
     def _load_database(self) -> bool:
-        """Load the database from the PVFS file.
-        
-        Returns:
-            bool: True if successful, False otherwise
-        """
-        if not self._pvfs:
+        # Only a missing primary permits the historical-name/backup fallback.
+        # Corruption in an existing primary must not silently select stale metadata.
+        members = set(self._pvfs.get_file_list())
+        names = [self.EXPERIMENT_DB_FILENAME, f"{Path(self._filename).stem}.db3",
+                 f"{self._filename}.db3", self.EXPERIMENT_DB_BACKUP_FILENAME]
+        member = next((name for name in names if name in members), None)
+        if member is None:
             return False
-        
-        try:
-            # Create database
-            self._database = ExperimentDatabase()
-            
-            # Try to extract database from PVFS (same dir as PVFS to avoid polluting cwd)
-            temp_dir = Path(self._filepath).parent if self._filepath else Path.cwd()
-            temp_db_path = str(temp_dir / f"temp_{self._unique_id}.db3")
-            
-            # Try different possible database filenames
-            db_filenames = [
-                self.EXPERIMENT_DB_FILENAME,
-                f"{self._filename}.db3",
-                self.EXPERIMENT_DB_BACKUP_FILENAME
-            ]
-            
-            for db_filename in db_filenames:
-                try:
-                    result = self._pvfs.extract(db_filename, temp_db_path)
-                    if result == 0 and os.path.exists(temp_db_path):
-                        # Load the database
-                        self._database = ExperimentDatabase(filename=temp_db_path, in_memory=False)
-                        if self._database:
-                            # ensure connection to that file
-                            if not self._database.open(temp_db_path):
-                                return False
-
-                            self._temp_db_path = temp_db_path
-                            self._owns_temp_db = True  # we'll clean it up on close
-                            return True
-                        else:
-                            print(f"    - Failed to load database from {temp_db_path}")
-                    else:
-                        print(f"    - Extract failed for {db_filename}: result={result}, file_exists={os.path.exists(temp_db_path)}")
-                except Exception as e:
-                    print(f"    - Exception during extract of {db_filename}: {e}")
-                    continue
-            
-            # If no database found, create a new one (same dir as PVFS)
-            temp_dir = Path(self._filepath).parent if self._filepath else Path.cwd()
-            temp_db_path = str(temp_dir / f"temp_{self._unique_id}.db3")
-            self._database = ExperimentDatabase(filename=temp_db_path, in_memory=False)
-            if not self._database.create(temp_db_path):
+        descriptor, self._temp_db_path = tempfile.mkstemp(prefix='pypvfs_', suffix='.db3')
+        os.close(descriptor)
+        self._owns_temp_db = True
+        self._pvfs.extract(member, self._temp_db_path)
+        if os.path.getsize(self._temp_db_path) == 0:
+            return False
+        self._database = ExperimentDatabase(filename=self._temp_db_path)
+        with self._database.session() as session:
+            if session.execute(text("PRAGMA integrity_check")).scalar() != 'ok':
                 return False
-            self._temp_db_path = temp_db_path
-            self._owns_temp_db = True
-            return True
-            
-        except Exception as e:
-            print(f"Error loading database: {e}")
-            return False
-    
+        return True
+
     def _save_database(self, targets: Optional[list[str]] = None, *, commit: bool = True) -> bool:
         """Replace primary then backup from one snapshot, stopping on the first failure."""
         if self._read_only:
@@ -525,17 +665,8 @@ class PvfsDataFile:
         temp_dir = Path(self._filepath).parent if self._filepath else Path.cwd()
         snapshot_path = str(temp_dir / f"temp_snapshot_{self._unique_id}.db3")
         try:
-            self._database.sync_to_disk()
-            # Prefer direct file copy of working DB so we use the exact on-disk content (reliable on WSL/Linux).
-            # On Windows the file may be locked; then fall back to table-by-table save_to_file.
-            try:
-                if self._temp_db_path and os.path.isfile(self._temp_db_path):
-                    shutil.copy2(self._temp_db_path, snapshot_path)
-                else:
-                    raise OSError("no working db path")
-            except OSError:
-                if not self._database.save_to_file(snapshot_path):
-                    return False
+            if not self._database.save_to_file(snapshot_path):
+                return False
             if os.path.getsize(snapshot_path) == 0:
                 return False
 
@@ -575,19 +706,10 @@ class PvfsDataFile:
         Returns:
             bool: True if successful, False otherwise
         """
-        try:
-            # Get channel names from database
-            channel_names = self.get_channel_names()
-            
-            # Try to open each channel
-            for channel_name in channel_names:
-                self.open_channel(channel_name)
-            
-            return True
-            
-        except Exception as e:
-            print(f"Error opening channels: {e}")
-            return False
+        for row in self.get_channels():
+            if self.open_channel_by_id(row.id) is None:
+                return False
+        return True
     
     def __enter__(self):
         """Context manager entry."""

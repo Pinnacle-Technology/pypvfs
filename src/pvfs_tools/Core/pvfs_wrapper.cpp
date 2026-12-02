@@ -97,6 +97,52 @@ struct PvfsHighTimeWrapper {
     pvfs::HighTime time;
 };
 
+// Access header padding through the already-owned descriptor. Opening a second
+// writer would conflict with the recording lock. Callers hold the PVFS lock.
+static int64_t seek_descriptor(int fd, int64_t offset, int origin) {
+#ifdef _WIN32
+    return _lseeki64(fd, offset, origin);
+#else
+    return lseek(fd, offset, origin);
+#endif
+}
+
+WRAPPER_DLL_EXPORT int32_t pvfs_file_uuid(PvfsFileWrapper* vfs, uint8_t* bytes, int32_t write) {
+    if (!vfs || !vfs->ptr || !bytes) return pvfs::PVFS_ARG_NULL;
+    if (write && std::all_of(bytes, bytes + 16, [](uint8_t b) { return b == 0; }))
+        return pvfs::PVFS_ARG_NULL;
+    try {
+        auto& file = vfs->ptr;
+        uint8_t field[pvfs::PVFS_HEADER_FILE_UUID_SIZE] = {};
+        const auto position = seek_descriptor(file->fd, 0, SEEK_CUR);
+        if (position < 0) return pvfs::PVFS_ERROR;
+        int result = pvfs::PVFS_ERROR;
+        if (file->tableLoc >= pvfs::PVFS_HEADER_SIZE &&
+            seek_descriptor(file->fd, pvfs::PVFS_HEADER_FILE_UUID_OFFSET, SEEK_SET) >= 0) {
+            if (write) {
+                memcpy(field, "PVFSUUID", 8);
+                memcpy(field + 8, bytes, 16);
+                result = pvfs::p_write(file->fd, field, sizeof(field)) == sizeof(field) ? 1 : pvfs::PVFS_ERROR;
+            } else if (pvfs::p_read(file->fd, field, sizeof(field)) == sizeof(field)) {
+                result = memcmp(field, "PVFSUUID", 8) == 0 ? 1 : 0;
+                if (result == 1) memcpy(bytes, field + 8, 16);
+            }
+        } else if (!write && file->tableLoc < pvfs::PVFS_HEADER_SIZE) {
+            result = 0;
+        }
+        if (seek_descriptor(file->fd, position, SEEK_SET) < 0) return pvfs::PVFS_ERROR;
+        if (result == 0 && pvfs::PVFS_has_file(file, "pvfs.file_uuid")) {
+            auto member = pvfs::PVFS_fopen(file, "pvfs.file_uuid");
+            result = member && member->info.size == 16 && pvfs::PVFS_read(member, bytes, 16) == 16
+                ? 1 : pvfs::PVFS_ERROR;
+            if (member) pvfs::PVFS_fclose(member);
+        }
+        if (result == 1 && std::all_of(bytes, bytes + 16, [](uint8_t b) { return b == 0; }))
+            return pvfs::PVFS_CORRUPTION_DETECTED;
+        return result;
+    } catch (...) { return pvfs::PVFS_ERROR; }
+}
+
 // Basic VFS operations
 WRAPPER_DLL_EXPORT PvfsFileWrapper* create_vfs(const char* filename, uint32_t block_size) 
 {

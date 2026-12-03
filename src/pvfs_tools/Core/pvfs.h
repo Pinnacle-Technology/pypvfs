@@ -109,6 +109,13 @@ constexpr int PVFS_HEADER_FREE_BLOCK_TABLE_OFFSET = 20;		// After magic(4) + ver
 constexpr int PVFS_HEADER_FREE_BLOCK_TABLE_COUNT_OFFSET = 20;	// 4 bytes for count
 constexpr int PVFS_HEADER_FREE_BLOCK_TABLE_DATA_OFFSET = 24;	// After count (4 bytes)
 
+// Sirenia's additive identity field; ordinary PVFS 3.1.1 layout is unchanged.
+constexpr int PVFS_HEADER_FILE_UUID_OFFSET = 1000;
+constexpr int PVFS_HEADER_FILE_UUID_SIZE = 24;
+static_assert(PVFS_HEADER_FREE_BLOCK_TABLE_DATA_OFFSET +
+              PVFS_FREE_BLOCK_TABLE_MAX_ENTRIES * PVFS_FREE_BLOCK_TABLE_ENTRY_SIZE <= PVFS_HEADER_FILE_UUID_OFFSET);
+static_assert(PVFS_HEADER_FILE_UUID_OFFSET + PVFS_HEADER_FILE_UUID_SIZE <= PVFS_HEADER_SIZE);
+
 // Block types.
 constexpr int PVFS_BLOCK_TYPE_UNKNOWN	=	0;
 constexpr int PVFS_BLOCK_TYPE_DATA	=	1;

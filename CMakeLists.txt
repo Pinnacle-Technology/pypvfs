@@ -122,6 +122,7 @@ block. Run any example directly with::
     python -m pvfs_tools.examples.pvfs_create_cli --help
     python -m pvfs_tools.examples.pvfs_to_edf_converter
     python -m pvfs_tools.examples.pvfs_to_video_converter
+    python -m pvfs_tools.examples.pvfs_compact_cli --help
 
 Note: pvfs_to_edf_converter requires the [examples] extra (pyedflib), and
 pvfs_to_video_converter requires the [video] extra (av).

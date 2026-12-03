@@ -34,6 +34,7 @@ class ChannelInformation(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True)
     
     name: str = Field(..., description="Name of the channel")
+    is_deleted: bool = False
     id: int = Field(..., description="Unique identifier for the channel")
     type: int = Field(..., description="Type of the channel")
     filename: Optional[str] = Field(None, description="Filename associated with the channel")
@@ -60,4 +61,4 @@ class Annotation(BaseModel):
     type: Optional[str] = Field(None, description="Type of annotation")
     creator: Optional[str] = Field(None, description="Creator of the annotation")
     last_edited: Optional[str] = Field(None, description="Last edit timestamp")
-    uuid: Optional[str] = Field(None, description="UUID of the annotation") 
+    uuid: Optional[str] = Field(None, description="UUID of the annotation")

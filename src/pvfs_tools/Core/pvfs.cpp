@@ -688,9 +688,20 @@ std::shared_ptr<PvfsFile> PVFS_create_size ( const char * filename, std::uint32_
 }
 
 
+// Keep ordinary Sirenia PVFS compatibility. Experimental PVFC/PVF2 layouts
+// have different catalog semantics and are intentionally not accepted here.
+static bool readRecordingSignature(PvfsFile& vfs)
+{
+    char magic[4];
+    return p_read(vfs.fd, magic, sizeof(magic)) == sizeof(magic)
+        && PVFS_read_uint8(vfs.fd, vfs.version.major) == 1
+        && PVFS_read_uint8(vfs.fd, vfs.version.minor) == 1
+        && PVFS_read_uint16(vfs.fd, vfs.version.revision) == 2
+        && memcmp(magic, "PVFS", 4) == 0 && vfs.version.major != 5;
+}
+
 std::shared_ptr<PvfsFile> PVFS_open( const char * filename )
 {
-    char	file_id [ 4 ]	;
 
     std::shared_ptr<PvfsFile> vfs;
     vfs = create_PVFS_file_structure();
@@ -703,27 +714,7 @@ std::shared_ptr<PvfsFile> PVFS_open( const char * filename )
         return nullptr;
     }
 
-    // Check if this is the proper type of file.
-    uint8_t tmp;
-    PVFS_read_uint8 ( vfs->fd, tmp);
-    file_id[ 0 ] = static_cast<char>(tmp);
-    PVFS_read_uint8 ( vfs->fd, tmp);
-    file_id[ 1 ] = static_cast<char>(tmp);
-    PVFS_read_uint8 ( vfs->fd, tmp);
-    file_id[ 2 ] = static_cast<char>(tmp);
-    PVFS_read_uint8 ( vfs->fd, tmp);
-    file_id[ 3 ] = static_cast<char>(tmp);
-    if (( file_id [ 0 ] != 'P' ) ||
-        ( file_id [ 1 ] != 'V' ) ||
-        ( file_id [ 2 ] != 'F' ) ||
-        ( file_id [ 3 ] != 'S' ))
-    {
- //       destroy_PVFS_file ( vfs );
-        return nullptr;
-    }
-    PVFS_read_uint8 ( vfs->fd, vfs->version.major );
-    PVFS_read_uint8 ( vfs->fd, vfs->version.minor );
-    PVFS_read_uint16 ( vfs->fd, vfs->version.revision );
+    if (!readRecordingSignature(*vfs)) return nullptr;
     PVFS_read_sint32 ( vfs->fd, vfs->blockSize );
     PVFS_read_sint64 ( vfs->fd, vfs->tableLoc );
 
@@ -748,7 +739,6 @@ std::shared_ptr<PvfsFile> PVFS_open( const char * filename )
 
 std::shared_ptr<PvfsFile> PVFS_open_readonly( const char * filename )
 {
-    char	file_id [ 4 ]	;
 
     std::shared_ptr<PvfsFile> vfs;
     vfs = create_PVFS_file_structure();
@@ -765,27 +755,7 @@ std::shared_ptr<PvfsFile> PVFS_open_readonly( const char * filename )
         return nullptr;
     }
 
-    // Check if this is the proper type of file.
-    uint8_t tmp;
-    PVFS_read_uint8 ( vfs->fd, tmp);
-    file_id[ 0 ] = static_cast<char>(tmp);
-    PVFS_read_uint8 ( vfs->fd, tmp);
-    file_id[ 1 ] = static_cast<char>(tmp);
-    PVFS_read_uint8 ( vfs->fd, tmp);
-    file_id[ 2 ] = static_cast<char>(tmp);
-    PVFS_read_uint8 ( vfs->fd, tmp);
-    file_id[ 3 ] = static_cast<char>(tmp);
-    if (( file_id [ 0 ] != 'P' ) ||
-        ( file_id [ 1 ] != 'V' ) ||
-        ( file_id [ 2 ] != 'F' ) ||
-        ( file_id [ 3 ] != 'S' ))
-    {
- //       destroy_PVFS_file ( vfs );
-        return nullptr;
-    }
-    PVFS_read_uint8 ( vfs->fd, vfs->version.major );
-    PVFS_read_uint8 ( vfs->fd, vfs->version.minor );
-    PVFS_read_uint16 ( vfs->fd, vfs->version.revision );
+    if (!readRecordingSignature(*vfs)) return nullptr;
     PVFS_read_sint32 ( vfs->fd, vfs->blockSize );
     PVFS_read_sint64 ( vfs->fd, vfs->tableLoc );
 

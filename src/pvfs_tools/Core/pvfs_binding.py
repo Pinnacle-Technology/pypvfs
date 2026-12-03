@@ -1,6 +1,7 @@
 import ctypes
 import os
 import sys
+import uuid
 from pathlib import Path
 
 from datetime import datetime, timezone
@@ -154,6 +155,10 @@ except Exception as e:
     _lib = None
     _load_error = e  # Don't raise at import; _get_lib() will raise when PVFS is actually used
 
+if _lib is not None and not hasattr(_lib, "pvfs_file_uuid"):
+    _load_error = RuntimeError("The PVFS wrapper is outdated; rebuild/reinstall both native libraries")
+    _lib = None
+
 def _get_lib():
     if _lib is None:
         msg = (
@@ -257,6 +262,9 @@ if _lib is not None:
 
     _get_lib().open_vfs_readonly.argtypes = [ctypes.c_char_p]
     _get_lib().open_vfs_readonly.restype = ctypes.POINTER(PvfsFileWrapper)
+
+    _get_lib().pvfs_file_uuid.argtypes = [ctypes.POINTER(PvfsFileWrapper), ctypes.POINTER(ctypes.c_uint8), ctypes.c_int32]
+    _get_lib().pvfs_file_uuid.restype = ctypes.c_int32
 
     _get_lib().pvfs_overwrite.argtypes = [ctypes.POINTER(PvfsFileWrapper), ctypes.c_char_p, ctypes.c_char_p]
     _get_lib().pvfs_overwrite.restype = ctypes.c_int32
@@ -656,6 +664,7 @@ class HighTime:
 class PvfsFile:
     def __init__(self):
         self._wrapper = None
+        self.read_only = False
 
     @property
     def is_open(self):
@@ -680,6 +689,7 @@ class PvfsFile:
             
             instance = cls()
             instance._wrapper = wrapper
+            instance.read_only = read_only
             return instance
         except Exception as e:
             print(f"Python: Error opening VFS: {str(e)}")
@@ -703,6 +713,36 @@ class PvfsFile:
         if not handle:
             raise RuntimeError(f"Failed to create file: {filename}")
         return PvfsFileHandle(handle, self)
+
+    @property
+    def file_uuid(self):
+        """Sirenia file identity, or None for an untagged historical file."""
+        value = (ctypes.c_uint8 * 16)()
+        self.lock()
+        try:
+            result = _get_lib().pvfs_file_uuid(self._wrapper, value, 0)
+        finally:
+            self.unlock()
+        if result < 0:
+            raise RuntimeError("Invalid or unreadable PVFS file UUID")
+        return uuid.UUID(bytes=bytes(value)) if result else None
+
+    def initialize_file_uuid(self):
+        """Assign identity to a newly created recording. Existing identity is retained."""
+        if self.read_only:
+            raise RuntimeError("Cannot identify a read-only recording")
+        existing = self.file_uuid
+        if existing is not None:
+            return existing
+        identity = uuid.uuid4()
+        value = (ctypes.c_uint8 * 16).from_buffer_copy(identity.bytes)
+        self.lock()
+        try:
+            if _get_lib().pvfs_file_uuid(self._wrapper, value, 1) != 1:
+                raise RuntimeError("Failed to write PVFS file UUID")
+        finally:
+            self.unlock()
+        return identity
 
     def open_file(self, filename):
         handle = _get_lib().open_file(self._wrapper, filename.encode('utf-8'))

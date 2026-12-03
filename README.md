@@ -94,6 +94,14 @@ with the same compiler and runtime. The read-only and overwrite bindings require
 the updated wrapper; previously built DLLs or shared libraries are not sufficient.
 MinGW installs include matching runtime DLLs from the compiler's directory.
 
+The Sirenia lifecycle bindings also require rebuilding the wrapper for file UUID
+access. `PvfsDataFile` supports persistent channel IDs, soft deletion, staged
+scalar replacement and segmented reads while retaining the ordinary PVFS format.
+See [compatibility and channel lifecycle](docs/USAGE.md#sirenia-compatibility-and-channel-lifecycle)
+for old-reader behavior, recovery, and supported operations. The
+[`pvfs_compact_cli` example](docs/USAGE.md#physically-remove-soft-deleted-channels)
+creates a compact copy or replaces the input after verification.
+
 Native wrapper regression checks can be run alongside `pytest`:
 
 ```bash

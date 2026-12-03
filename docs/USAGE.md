@@ -51,6 +51,174 @@ A **`.pvfs` file** is a container of **named files** (channels). Typical names y
 
 **`PvfsFile.get_channel_list()`** and **`get_file_list()`** return string collections (iterable; tests use `len(...)`, `set(...)`, and `in` checks).
 
+## Sirenia compatibility and channel lifecycle
+
+Recordings created by `PvfsDataFile` use ordinary `PVFS` 3.1.1 containers and
+Sirenia's existing indexed/video payload formats. They carry a file UUID in the
+24 bytes at header offset 1000 (`PVFSUUID` followed by RFC 4122 bytes). Opening a
+historical recording does not assign a UUID or add lifecycle columns. The earlier
+`pvfs.file_uuid` member is also understood. `file_uuid` returns a `uuid.UUID` or
+`None`; a byte copy retains identity. Experimental `PVFC`/`PVF2` formats are rejected.
+
+Use numeric database channel IDs for persistent references. These are zero-based;
+Sirenia's application handles are one-based. A display name or an internal storage
+stem is not a channel ID. Names remain convenient for unambiguous lookup.
+
+```python
+from pvfs_tools.Core.pvfs_data_file import PvfsDataFile
+from pvfs_tools.Core.pvfs_binding import HighTime
+
+recording = PvfsDataFile()
+if not recording.open("recording.pvfs"):
+    raise RuntimeError(recording.last_error)
+try:
+    for info in recording.get_channels():
+        print(info.id, info.name, info.filename, recording.file_uuid)
+
+    info = recording.get_channel_info_by_id(0)
+    channel = recording.open_channel_by_id(info.id)
+    # Soft deletion validates the storage selected before the operation.
+    recording.delete_channel(info.id, expected_storage={info.id: info.filename})
+    deleted = recording.get_channel_info_by_id(info.id, include_deleted=True)
+    assert deleted.is_deleted
+finally:
+    if not recording.close():
+        raise RuntimeError("Recording could not be saved")
+```
+
+`get_channels()`, `get_channel_names()` and the information lookups exclude
+deleted channels unless `include_deleted=True`. `get_channels()` follows numeric
+ID order; `get_channel_names()` retains alphabetical ordering. A missing or NULL
+`is_deleted` value is active; integer 1 is deleted; invalid encodings fail validation.
+Opening a deleted ID raises an error. Duplicate names require ID-based lookup.
+
+`delete_channels([id1, id2], expected_storage={id1: stem1, id2: stem2})` publishes
+a batch together. Deletion preserves physical rows, IDs, names, payloads and
+annotations. It does not shrink the file or cascade through analysis dependencies.
+Older Sirenia can still display these channels. Older writers that delete and
+reinsert rows can clear their deletion flags. New channels receive fresh IDs;
+deleted names remain reserved. The persisted count includes deleted rows.
+
+`replace_channel(id, start_time, values, expected_storage=stem)` stages scalar
+samples in new members and publishes their mapping at the same ID. It preserves
+the label, file identity and unknown metadata. It currently supports local indexed
+channels in self-contained recordings. Previous members remain allocated.
+Retained channel objects cannot write after deletion or replacement. Callers must
+serialize concurrent operations on a recording, as for the underlying PVFS API.
+
+SQLite snapshots preserve the complete schema, including extension tables,
+indexes, triggers and views. Lifecycle publication restores the old working
+database and both stored snapshots after a recoverable error. It is not atomic
+against power loss. If restoration also fails, writes are disabled and
+`recovery_directory` identifies retained copies for recovery; the exception includes
+that path. Ordinary `flush()`/`close()` retain their existing retry behavior.
+
+Segmented masters route indexed and video reads by channel ID and member time
+ranges, checking optional `header_file_uuid`/`file_uuid` identities. The master
+controls soft-deletion visibility; individually opened members retain their own
+catalogs. External and segment payloads are opened read-only. Live acquisition,
+rollover and replacement across containers are not exposed. Missing members,
+identity mismatches and unsupported payload layouts cause an explicit open
+failure, available through `last_error`.
+
+`PvfsFile.delete_file()` remains a low-level member deletion API; do not use it
+to implement recording-channel deletion. Use the compact-copy example below to
+physically remove soft-deleted channel storage.
+
+### Physically remove soft-deleted channels
+
+Close the recording in Sirenia and any other application before compacting it.
+To retain the original, supply a new output path:
+
+```powershell
+python -m pvfs_tools.examples.pvfs_compact_cli --input recording.pvfs --output compact.pvfs
+```
+
+Omitting `--output` replaces the input with the verified compacted recording:
+
+```powershell
+python -m pvfs_tools.examples.pvfs_compact_cli --input recording.pvfs
+python -m pvfs_tools.examples.pvfs_compact_cli --help
+```
+
+From a checkout, the same command can run the source script directly:
+`python examples/pvfs_compact_cli.py --input recording.pvfs --output compact.pvfs`.
+Reinstall the package to refresh the bundled examples used with `python -m`.
+No native source changes are required for this example.
+
+The input argument (`-i`/`--input`) is required. Output (`-o`/`--output`) is optional.
+A distinct existing output is never overwritten. A legacy catalog without the
+`is_deleted` column produces a warning and leaves the input untouched. A catalog
+without deleted channels also does nothing. Neither case creates an output file.
+
+The copy omits each deleted channel's indexed/video member pair and removes its
+catalog row, channel parameters, annotations and annotation parameters. Surviving
+channels receive dense IDs (indexed channels before video), and supported local
+metadata references are translated. The result receives a new recording UUID and
+a fresh channel allocator, matching Sirenia's ordinary compact-copy format.
+References saved outside this recording still refer to its previous identity.
+Retained payloads are copied byte for byte, without re-encoding. Detached indexed
+payloads from earlier replacements are retained because they have no delete flag.
+
+This example supports self-contained recordings with basic channel/annotation,
+device, recording and scoring metadata. It rejects segmented masters, external
+payloads, populated complex analysis stores, unclassified storage and custom
+database views/triggers. Those need Sirenia's format-specific compact-copy
+handlers. Unknown auxiliary tables may use Sirenia's `pvfs_compaction_columns`
+contract: every populated column must be declared as `value` or `channel_id`.
+Declarations cannot override known built-in formats or express derived-channel
+dependencies or embedded references. Unsupported input fails before publication.
+
+Power/coherence bindings in `power_channel_references` are supported. Compaction
+removes local outputs whose inputs were retired, including downstream outputs,
+and translates surviving local input/output IDs. Inputs scoped to another file
+retain their original IDs and UUID. Unambiguous legacy power definitions are also
+supported. Sirenia's exact `power_reference_delete` cleanup trigger is retained;
+a different trigger body with the same name is rejected.
+
+Overwritten spectrograms are supported: the tombstoned member pair is omitted,
+and the active replacement's packed samples, storage name and display metadata
+are preserved. Analysis-comment v1 / dataflow-graph v6 recipes are translated,
+including nested spectrogram, window, line-length and channel-type operations.
+Local source IDs, one-based handles, descriptor identities, recording paths and
+UUIDs are updated for the final output. Explicit references to another recording
+are preserved. Derived channels whose local inputs were removed are also removed,
+including dependencies spanning graph recipes and power bindings. Older CWT
+exports containing only the known packed-frame display metadata are retained
+without inventing source references.
+
+For supported saved analysis canvases, the copy retains the newest revision per
+domain, remaps surviving references and prunes deleted branches. Retired Channel
+Node Editor artifacts are omitted, matching Sirenia. Unsupported graph versions,
+function parameters, ambiguous legacy source identities and other complex
+analysis stores are refused before publication. Legacy recipe bindings without a
+recording UUID/path require a matching absolute source filename and descriptor
+identity; a basename alone is insufficient.
+
+The tool writes beside the destination, verifies member hashes and both database
+copies, and reopens the result before publishing it. In-place publication uses
+`os.replace`; failures before replacement leave the original intact. Enough free
+space for a second recording is required. The source is locked against cooperating
+PVFS writers during copying, but on Windows that lock must be released immediately
+before replacement, so the recording must remain offline throughout the operation.
+This is not a guarantee against every filesystem or power-loss failure.
+
+Exit status is 0 for success or a safe skip, 1 for failure, and 2 for argument errors.
+
+### Compatibility validation
+
+Run `pytest` and the native wrapper contract on Windows and Linux. Lifecycle
+coverage is in `tests/test_sirenia_lifecycle.py`. Set `SIRENIA_PVFS_READER_PROBE`
+to an independent Sirenia reader executable to enable its cross-reader test.
+The probe accepts `recording_path one_based_handle start_seconds expected_value`.
+`SIRENIA_PVFS_READER_BIN` optionally prepends dependency directories to its PATH.
+Use matching binaries and support libraries for each reader revision.
+
+Historical Sirenia readers have known end-of-recording query limitations. The
+interoperability test uses interior sample windows; it does not claim to repair
+those reader defects. Python writes periodic sequence boundaries with the correct
+sample interval and retains existing index headers when reading historical files.
+
 ---
 
 ## `PvfsFile` — open, create, lock, read/write, extract

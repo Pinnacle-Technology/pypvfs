@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import threading
+import queue
 from pvfs_tools.Core.webm_helpers import WebMWriter
 from pvfs_tools.Core.pvfs_binding import PvfsFile, HighTime
 from pvfs_tools.Database.database import ExperimentDatabase
@@ -15,6 +16,12 @@ from pvfs_tools.Core.video_data_file import VideoDataFile
 class PvfsToVideoConverter:
     def __init__(self):
         self.root = tk.Tk()
+        self._ui_events = queue.SimpleQueue()
+        self._shutdown = threading.Event()
+        self._poll_after_id = None
+        self._reset_after_id = None
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.root.bind("<Destroy>", self._on_destroy, add="+")
         self.root.title("PVFS to WebM Converter")
         self.root.geometry("800x600")
 
@@ -38,6 +45,7 @@ class PvfsToVideoConverter:
 
         self.setup_ui()
         self.center_window()
+        self._poll_after_id = self.root.after(50, self._drain_ui_events)
 
     def center_window(self):
         self.root.update_idletasks()
@@ -47,23 +55,69 @@ class PvfsToVideoConverter:
         y = (self.root.winfo_screenheight() // 2) - (height // 2)
         self.root.geometry(f'{width}x{height}+{x}+{y}')
         
+    def _window_exists(self):
+        """Only call from the Tk thread; workers use the shutdown event."""
+        if self._shutdown.is_set():
+            return False
+        try:
+            return bool(self.root.winfo_exists())
+        except tk.TclError:
+            return False
+
+    def _on_close(self):
+        self._shutdown.set()
+        self._cancel_ui_callbacks()
+        self.root.destroy()
+
+    def _on_destroy(self, event):
+        if event.widget is self.root:
+            self._shutdown.set()
+            self._cancel_ui_callbacks()
+
+    def _cancel_ui_callbacks(self):
+        for attribute in ("_poll_after_id", "_reset_after_id"):
+            callback_id = getattr(self, attribute)
+            if callback_id is not None:
+                try:
+                    self.root.after_cancel(callback_id)
+                except tk.TclError:
+                    pass  # The Tcl application may already be gone.
+                setattr(self, attribute, None)
+
+    def _post_ui(self, callback, *args):
+        """Workers queue notifications without calling any Tk APIs."""
+        if not self._shutdown.is_set():
+            self._ui_events.put((callback, args))
+
+    def _drain_ui_events(self):
+        self._poll_after_id = None
+        if not self._window_exists():
+            return
+        try:
+            # Bound each pass so progress notifications do not starve input.
+            for _ in range(100):
+                try:
+                    callback, args = self._ui_events.get_nowait()
+                except queue.Empty:
+                    break
+                callback(*args)
+                if not self._window_exists():
+                    return
+        finally:
+            if self._window_exists():
+                self._poll_after_id = self.root.after(50, self._drain_ui_events)
+
     def show_message(self, title, message, message_type="info"):
-        """Show a message box centered on the application window."""
-        dialog = tk.Toplevel(self.root)
-        dialog.withdraw()
-        
-        if message_type == "error":
-            messagebox.showerror(title, message, parent=dialog)
-        elif message_type == "warning":
-            messagebox.showwarning(title, message, parent=dialog)
-        else:
-            messagebox.showinfo(title, message, parent=dialog)
-            
-        dialog.update_idletasks()
-        x = self.root.winfo_x() + (self.root.winfo_width() // 2) - (dialog.winfo_width() // 2)
-        y = self.root.winfo_y() + (self.root.winfo_height() // 2) - (dialog.winfo_height() // 2)
-        dialog.geometry(f'+{x}+{y}')
-        dialog.destroy()
+        """Show a dialog owned by the application, if it is still open."""
+        if not self._window_exists():
+            return
+        show = {"error": messagebox.showerror,
+                "warning": messagebox.showwarning}.get(message_type, messagebox.showinfo)
+        try:
+            show(title, message, parent=self.root)
+        except tk.TclError:
+            if self._window_exists():
+                raise
         
     def setup_ui(self):
         # File Selection
@@ -232,26 +286,22 @@ class PvfsToVideoConverter:
             raise ValueError(f"Invalid time format: {time_str}. Expected format: YYYY-MM-DD HH:MM:SS.ss")
             
     def update_progress(self, value: float, text: str = ""):
-        """Update the progress bar and label."""       
-        # Set the value directly
+        """Update widgets on the Tk thread; its event loop handles repainting."""
+        if not self._window_exists():
+            return
         self.progress_var.set(value)
-        
-        # Also try setting the widget value directly
         self.progress_bar.configure(value=value)
-        
         if text:
             self.progress_label.config(text=text)
-            
-        # Force immediate update with multiple methods
-        self.progress_bar.update_idletasks()
-        self.root.update_idletasks()
         
             
     def update_progress_thread_safe(self, value: float, text: str = ""):
         """Thread-safe progress update that can be called from worker thread."""
-        self.root.after(0, lambda: self.update_progress(value, text))
+        self._post_ui(self.update_progress, value, text)
             
     def convert_to_webm(self):
+        if not self._window_exists():
+            return
         if not hasattr(self, 'output_file'):
             self.show_message("Error", "Please select an output file", "error")
             return
@@ -286,7 +336,10 @@ class PvfsToVideoConverter:
         
     def _convert_to_webm_worker(self, stream_name: str, start_time: float, end_time: float):
         """Worker method that runs the actual conversion in a separate thread."""
+        success = False
         try:
+            if self._shutdown.is_set():
+                return
             # Reset progress
             self.update_progress_thread_safe(0, "Starting conversion...")
             
@@ -337,6 +390,8 @@ class PvfsToVideoConverter:
                     self.update_progress_thread_safe(30, f"Processing {total_frames} frames...")
                     
                     for i in range(start_index, end_index + 1):
+                        if self._shutdown.is_set():
+                            return  # Context managers finalize and close the files.
                         # Update progress every 100 frames or at least every 5%
                         if (i - start_index) % 100 == 0 or (i - start_index) % max(1, total_frames // 20) == 0:
                             progress = 30 + ((i - start_index) / total_frames) * 65  # 30% to 95%
@@ -349,21 +404,27 @@ class PvfsToVideoConverter:
                         write_index += 1
                 
                 self.update_progress_thread_safe(95, "Finalizing video file...")
+            success = True
                 
         except Exception as e:
             error_msg = f"Conversion failed: {str(e)}"
-            self.root.after(0, lambda: self.show_message("Error", error_msg, "error"))
+            self._post_ui(self.show_message, "Error", error_msg, "error")
         finally:
             # Reset progress bar and re-enable button
-            self.root.after(0, lambda: self._conversion_complete())
+            self._post_ui(self._conversion_complete, success)
             
-    def _conversion_complete(self):
+    def _conversion_complete(self, success=True):
         """Called when conversion is complete to update UI."""
-        self.update_progress(100, "Conversion complete!")
+        if not self._window_exists():
+            return
+        self.update_progress(100 if success else 0,
+                             "Conversion complete!" if success else "Conversion failed")
         # Re-enable the convert button
         self.convert_button.config(state='normal')
         # Reset after a short delay
-        self.root.after(2000, lambda: self.update_progress(0, "Ready"))
+        if self._reset_after_id is not None:
+            self.root.after_cancel(self._reset_after_id)
+        self._reset_after_id = self.root.after(2000, self.update_progress, 0, "Ready")
         
     def run(self):
         self.root.mainloop()

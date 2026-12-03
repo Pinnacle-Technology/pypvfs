@@ -55,28 +55,26 @@ class PvfsToEdfConverter:
         y = (self.root.winfo_screenheight() // 2) - (height // 2)
         self.root.geometry(f'{width}x{height}+{x}+{y}')
         
+    def _window_exists(self):
+        """Tk commands can fail once the application has been destroyed."""
+        try:
+            return bool(self.root.winfo_exists())
+        except tk.TclError:
+            return False
+
     def show_message(self, title, message, message_type="info"):
-        """Show a message box centered on the application window."""
-        # Create a temporary top-level window
-        dialog = tk.Toplevel(self.root)
-        dialog.withdraw()  # Hide the window initially
-        
-        # Show the message box
-        if message_type == "error":
-            messagebox.showerror(title, message, parent=dialog)
-        elif message_type == "warning":
-            messagebox.showwarning(title, message, parent=dialog)
-        else:
-            messagebox.showinfo(title, message, parent=dialog)
-            
-        # Center the dialog on the main window
-        dialog.update_idletasks()
-        x = self.root.winfo_x() + (self.root.winfo_width() // 2) - (dialog.winfo_width() // 2)
-        y = self.root.winfo_y() + (self.root.winfo_height() // 2) - (dialog.winfo_height() // 2)
-        dialog.geometry(f'+{x}+{y}')
-        
-        # Destroy the temporary window
-        dialog.destroy()
+        """Show a dialog owned by the application, if it is still open."""
+        if not self._window_exists():
+            return
+        show = {"error": messagebox.showerror,
+                "warning": messagebox.showwarning}.get(message_type, messagebox.showinfo)
+        try:
+            # The native dialog handles placement. Its modal event loop can
+            # process application shutdown, so do not touch widgets afterward.
+            show(title, message, parent=self.root)
+        except tk.TclError:
+            if self._window_exists():
+                raise
         
     def setup_ui(self, parent):
         # File selection
@@ -305,14 +303,22 @@ class PvfsToEdfConverter:
             value: Progress value (0-100)
             text: Optional text to display
         """
-        # Only update if the value has changed significantly (more than 1%)
-        if abs(self.progress_var.get() - value) > 1.0:
-            self.progress_var.set(value)
-            if text:
-                self.progress_label.config(text=text)
-            self.root.update_idletasks()
+        if not self._window_exists():
+            return
+        try:
+            # Only update if the value has changed significantly (more than 1%)
+            if abs(self.progress_var.get() - value) > 1.0:
+                self.progress_var.set(value)
+                if text:
+                    self.progress_label.config(text=text)
+                self.root.update_idletasks()
+        except tk.TclError:
+            if self._window_exists():
+                raise
         
     def convert_to_edf(self, suppress_message=False):
+        if not self._window_exists():
+            return
         if not hasattr(self, 'output_file'):
             self.show_message("Error", "Please select an output file", "error")
             return
@@ -544,12 +550,12 @@ class PvfsToEdfConverter:
             except Exception as e:
                 raise Exception(f"Failed to close EDF file: {str(e)}")
             
-            if not suppress_message:
-                self.show_message("Success", "Conversion completed successfully!")
-            
         except Exception as e:
             error_msg = f"Conversion failed: {str(e)}"
             self.show_message("Error", error_msg, "error")
+        else:
+            if not suppress_message:
+                self.show_message("Success", "Conversion completed successfully!")
         finally:
             # Reset progress bar
             self.update_progress(0, "")
@@ -587,7 +593,7 @@ class PvfsToEdfConverter:
         failed = 0
         
         for idx, pvfs_file in enumerate(pvfs_files):
-            if self.cancel_conversion:
+            if self.cancel_conversion or not self._window_exists():
                 break
                 
             try:
@@ -606,10 +612,14 @@ class PvfsToEdfConverter:
                 
                 # Wait for UI to update and ensure channels are selected
                 self.root.update()
+                if not self._window_exists():
+                    break
                 if not self.channel_listbox.curselection():
                     for i in range(self.channel_listbox.size()):
                         self.channel_listbox.selection_set(i)
                     self.root.update()
+                    if not self._window_exists():
+                        break
                 
                 # Set output file (will overwrite if exists)
                 self.output_file = output_path
@@ -623,10 +633,14 @@ class PvfsToEdfConverter:
                 successful += 1
                 
             except Exception as e:
+                if not self._window_exists():
+                    break
                 failed += 1
                 self.show_message("Error", f"Failed to convert {pvfs_file}: {str(e)}", "error")
                 continue
                 
+        if not self._window_exists():
+            return
         # Reset progress and hide cancel button
         self.update_progress(0, "")
         self.cancel_button.pack_forget()

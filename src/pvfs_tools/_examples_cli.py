@@ -24,7 +24,7 @@ def main(argv: list[str] | None = None) -> int:
         prog="pypvfs-examples",
         description=(
             "Locate or copy out the runnable example scripts that ship with "
-            "pypvfs (PVFS-to-EDF, PVFS-to-WebM, synthetic PVFS creation)."
+            "pypvfs (PVFS-to-EDF, PVFS-to-WebM, synthetic creation, compaction)."
         ),
     )
     parser.add_argument(

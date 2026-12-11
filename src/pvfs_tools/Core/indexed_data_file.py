@@ -1,13 +1,20 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import List, Optional, Tuple
 import ctypes
 from pathlib import Path
 import math, struct
 import zlib
+import json
+import tempfile
 from typing import List, Optional, Tuple
 
 from .pvfs_binding import PvfsFile, HighTime, PvfsFileHandle, PvfsFileHandleWrapper
 from .CRC32 import CRC32
+
+def _write_scalar(handle, method, value, size):
+    if getattr(handle, method)(value) != size:
+        raise RuntimeError('Failed to write indexed header or timestamp')
+
 
 class PvfsError(Exception):
     """Exception raised for PVFS-related errors."""
@@ -92,6 +99,9 @@ class IndexedDataFile:
         self._end_timestamp_block_written = False
         # True if append_block was called this session (so we may need to write end-timestamp block on flush)
         self._has_appended_this_session = False
+        self._metadata_dirty = False
+        self._write_failed = False
+        self.recovery_directory = None
         
         # Index entries
         self._indices = []
@@ -219,6 +229,8 @@ class IndexedDataFile:
             self._data_file = None
 
     def _check_writable(self):
+        if self._write_failed:
+            raise RuntimeError('Channel requires recovery after a failed append rollback')
         if self._pvfs_file.read_only:
             raise RuntimeError("Channel belongs to a read-only recording")
         if self._write_guard:
@@ -254,20 +266,21 @@ class IndexedDataFile:
             
         try:
             self._index_file.seek(0)
-            self._index_file.fwrite_uint32(header.magic_number)
-            self._index_file.fwrite_uint32(header.version)
-            self._index_file.fwrite_uint32(header.data_type)
-            self._index_file.fwrite_float(header.data_rate)
-            self._index_file.fwrite_int64(header.start_time.seconds)
-            self._index_file.fwrite_double(header.start_time.subseconds)
-            self._index_file.fwrite_int64(header.end_time.seconds)
-            self._index_file.fwrite_double(header.end_time.subseconds)
-            self._index_file.fwrite_uint32(header.timestamp_interval_seconds)
+            _write_scalar(self._index_file, 'fwrite_uint32', header.magic_number, 4)
+            _write_scalar(self._index_file, 'fwrite_uint32', header.version, 4)
+            _write_scalar(self._index_file, 'fwrite_uint32', header.data_type, 4)
+            _write_scalar(self._index_file, 'fwrite_float', header.data_rate, 4)
+            _write_scalar(self._index_file, 'fwrite_int64', header.start_time.seconds, 8)
+            _write_scalar(self._index_file, 'fwrite_double', header.start_time.subseconds, 8)
+            _write_scalar(self._index_file, 'fwrite_int64', header.end_time.seconds, 8)
+            _write_scalar(self._index_file, 'fwrite_double', header.end_time.subseconds, 8)
+            _write_scalar(self._index_file, 'fwrite_uint32', header.timestamp_interval_seconds, 4)
             # Pad to INDEX_HEADER_SIZE (C++ writes full 1K header)
             pos = self._index_file.tell()
             if pos < self.INDEX_HEADER_SIZE:
                 pad = self.INDEX_HEADER_SIZE - pos
-                self._index_file.write(b"\x00" * pad, pad)
+                if self._index_file.write(b"\x00" * pad, pad) != pad:
+                    raise RuntimeError("Failed to pad indexed header")
             self._index_file.flush()
             return True
         finally:
@@ -471,14 +484,14 @@ class IndexedDataFile:
             reserved = 0
             data_location = self._data_file.tell()
             for i in range(8):
-                self._index_file.fwrite_uint8(self.UNIQUE_MARKER_BYTE)
-            self._index_file.fwrite_int64(time.seconds)
-            self._index_file.fwrite_double(time.subseconds)
-            self._index_file.fwrite_int64(reserved)
-            self._index_file.fwrite_int64(data_location)
+                _write_scalar(self._index_file, 'fwrite_uint8', self.UNIQUE_MARKER_BYTE, 1)
+            _write_scalar(self._index_file, 'fwrite_int64', time.seconds, 8)
+            _write_scalar(self._index_file, 'fwrite_double', time.subseconds, 8)
+            _write_scalar(self._index_file, 'fwrite_int64', reserved, 8)
+            _write_scalar(self._index_file, 'fwrite_int64', data_location, 8)
             crc_input = struct.pack('<q', time.seconds) + struct.pack('<d', time.subseconds) + struct.pack('<q', reserved) + struct.pack('<q', data_location)
             crc = CRC32.calculate_crc32(crc_input)
-            self._index_file.fwrite_uint32(crc)
+            _write_scalar(self._index_file, 'fwrite_uint32', crc, 4)
             self._index_file.flush()
             return location
         except Exception as e:
@@ -503,6 +516,8 @@ class IndexedDataFile:
         if not self._data_file or not self._index_file:
             return -1
         try:
+            # Conversion errors must precede this block's index/header writes.
+            payload = struct.pack(f'<{len(float_list)}f', *float_list)
             # Reads and reopen leave the data cursor elsewhere; append always
             # starts at EOF. Historical end markers have an empty payload CRC.
             size = self._data_file.get_file_info().size
@@ -526,7 +541,7 @@ class IndexedDataFile:
                 self._data_file.seek(size)
             # 1) If not first block, write previous block's CRC to .idat (C++ order)
             if self._data_file.tell() > 0 and self._pending_block_crc is not None:
-                self._data_file.fwrite_uint32(self._pending_block_crc)
+                _write_scalar(self._data_file, 'fwrite_uint32', self._pending_block_crc, 4)
 
             # 2) Write index entry (data_location = current .idat position = start of 32-byte header)
             if self._write_timestamp(start_time) < 0:
@@ -534,15 +549,14 @@ class IndexedDataFile:
 
             # 3) Write 32-byte block header: 8 marker, 8 sec, 8 subsec, 8 reserved
             for _ in range(8):
-                self._data_file.fwrite_uint8(self.UNIQUE_MARKER_BYTE)
-            self._data_file.fwrite_int64(start_time.seconds)
-            self._data_file.fwrite_double(start_time.subseconds)
-            self._data_file.fwrite_int64(0)  # reserved
+                _write_scalar(self._data_file, 'fwrite_uint8', self.UNIQUE_MARKER_BYTE, 1)
+            _write_scalar(self._data_file, 'fwrite_int64', start_time.seconds, 8)
+            _write_scalar(self._data_file, 'fwrite_double', start_time.subseconds, 8)
+            _write_scalar(self._data_file, 'fwrite_int64', 0, 8)  # reserved
 
             # 4) Write all floats and accumulate CRC for this block (written at start of next block)
             # Keep struct's float32 conversion and explicit little-endian layout,
             # but cross the Python/native boundary once per existing data block.
-            payload = struct.pack(f'<{len(float_list)}f', *float_list)
             if payload and self._data_file.write(payload, len(payload)) != len(payload):
                 raise RuntimeError("Failed to write sample block")
             # zlib uses the same CRC-32 as CRC32, including zero for empty payloads.
@@ -679,7 +693,55 @@ class IndexedDataFile:
         self._check_writable()
         if not self._index_file or not self._data_file or not data_values:
             return -1
+        # Appends only extend members and overwrite the fixed index header. A
+        # bounded checkpoint can therefore restore a reported failure without
+        # copying existing samples. Physical blocks remain allocated for reuse.
+        checkpoint = self._checkpoint_append()
+        try:
+            if self._append_block(start_time, data_values) != 0:
+                raise RuntimeError('Failed to append sample block')
+            self._metadata_dirty = True
+            return 0
+        except Exception as failure:
+            self._restore_append(checkpoint, failure)
+            return -1
 
+    def _checkpoint_append(self):
+        lengths = (self._index_file.get_file_info().size, self._data_file.get_file_info().size)
+        self._index_file.seek(0)
+        header_bytes = self._index_file.read(self.INDEX_HEADER_SIZE)
+        if len(header_bytes) != self.INDEX_HEADER_SIZE:
+            raise RuntimeError('Cannot checkpoint channel header')
+        previous = (replace(self._header), self._pending_block_crc,
+                    self._has_appended_this_session, self._end_timestamp_block_written,
+                    self._metadata_dirty)
+        return lengths, header_bytes, previous
+
+    def _restore_append(self, checkpoint, failure):
+        lengths, header_bytes, previous = checkpoint
+        try:
+            self._data_file.truncate(lengths[1])
+            self._index_file.truncate(lengths[0])
+            self._index_file.seek(0)
+            if self._index_file.write(header_bytes, len(header_bytes)) != len(header_bytes):
+                raise RuntimeError('Failed to restore index header')
+            self._index_file.flush(commit=True)
+            self._data_file.flush(commit=True)
+            (self._header, self._pending_block_crc, self._has_appended_this_session,
+             self._end_timestamp_block_written, self._metadata_dirty) = previous
+            self._read_all_indices()
+        except Exception as recovery:
+            self._write_failed = True
+            directory = Path(tempfile.mkdtemp(prefix='pvfs_append_recovery_'))
+            self.recovery_directory = str(directory)
+            (directory / 'index-header.bin').write_bytes(header_bytes)
+            (directory / 'checkpoint.json').write_text(json.dumps({
+                'storage': self._filename, 'index_length': lengths[0], 'data_length': lengths[1],
+                'pending_crc': previous[1], 'failure': str(failure), 'recovery_failure': str(recovery)
+            }, indent=2))
+            raise RuntimeError(f'Append rollback failed; channel requires recovery; checkpoint retained at {directory}: {recovery}') from failure
+
+    def _append_block(self, start_time, data_values):
         no_data_yet = (
             self._header.end_time.seconds == 0 and self._header.end_time.subseconds == 0.0
         )
@@ -694,7 +756,8 @@ class IndexedDataFile:
 
         # Write header FIRST (at position 0) so we don't rely on seek(0) after appending;
         # some PVFS modes may not allow backward seek, so header would never get updated.
-        self.write_header()
+        if not self.write_header():
+            return -1
 
         self._has_appended_this_session = True
         self._end_timestamp_block_written = False
@@ -789,6 +852,8 @@ class IndexedDataFile:
         """
         if self._pvfs_file.read_only:
             return
+        if self._write_failed:
+            raise RuntimeError('Channel requires recovery after a failed append rollback')
         if self._has_appended_this_session and not self._end_timestamp_block_written:
             self._check_writable()
             end_time = self._header.end_time
@@ -796,11 +861,16 @@ class IndexedDataFile:
                 # A sequence boundary is one sample interval past its last
                 # sample. Sirenia derives sample spacing from adjacent stamps.
                 boundary = HighTime.from_seconds(end_time.to_seconds() + 1.0 / self.get_data_rate())
-                if self._write_block_to_idat(boundary, []) == 0:
+                checkpoint = self._checkpoint_append()
+                try:
+                    if self._write_block_to_idat(boundary, []) != 0:
+                        raise RuntimeError("Failed to finalize indexed data")
                     self._end_timestamp_block_written = True
-                    self.write_header()
-                else:
-                    raise RuntimeError("Failed to finalize indexed data")
+                    if not self.write_header():
+                        raise RuntimeError('Failed to save finalized header')
+                except Exception as failure:
+                    self._restore_append(checkpoint, failure)
+                    raise
         if self._index_file:
             self._index_file.flush(commit=synchronous)
         if self._data_file:

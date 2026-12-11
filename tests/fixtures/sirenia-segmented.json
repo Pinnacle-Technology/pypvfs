@@ -1,0 +1,58 @@
+{
+  "origin": "Existing independent Sirenia reader/writer interoperability corpus, generated via pvfs_reader_probe --write-segments (build/interop_roundtrip.py).",
+  "producer_commit": null,
+  "provenance_note": "Exact producer commit/build was not recorded when this historical corpus was generated. File hashes pin the imported evidence; current-reader execution is a separate release check.",
+  "imported_on": "2026-12-11",
+  "expected_samples": {
+    "times": [
+      1060,
+      1061,
+      1062,
+      1063,
+      1064,
+      1065,
+      1066
+    ],
+    "values": [
+      41,
+      41,
+      null,
+      null,
+      null,
+      41,
+      null
+    ]
+  },
+  "files": {
+    "current.pvfs": {
+      "sha256": "f528dad693f4a0d2d0ce3fba66566773124201b7d3e19c3967b9da466978c0e5",
+      "bytes": 3671244,
+      "uuid_hex": "c4e589258e004db985af1e5a92912c5a"
+    },
+    "current_TS_1969-12-31_18_16_40.pvfs": {
+      "sha256": "3c8c676b4fbbed9c7e3a213b134387a8fd060c2c728caa273d28007f141adcd5",
+      "bytes": 5768512,
+      "uuid_hex": "198447391ff347c8aa36dc0bdd5ba501"
+    },
+    "current_TS_1969-12-31_18_17_40.pvfs": {
+      "sha256": "0eebd6fd06ec7493e4359ad3802af9294ddef1f5c0f2f7e047c95c0fbdd0075a",
+      "bytes": 5768512,
+      "uuid_hex": "6bb31abce1c6491cb53ebb6e1ef586e6"
+    },
+    "historical.pvfs": {
+      "sha256": "ef00d846dd50afafecd1ad40f2d516dfee2e2bc287ad7e2c8f79654b17bf0d87",
+      "bytes": 3671244,
+      "uuid_hex": null
+    },
+    "historical_TS_1969-12-31_18_16_40.pvfs": {
+      "sha256": "8cef548809245e9a4c9f140611134984ded310a5b44217f6bf7d559257aaf228",
+      "bytes": 5768512,
+      "uuid_hex": null
+    },
+    "historical_TS_1969-12-31_18_17_40.pvfs": {
+      "sha256": "6c22ef67eaa3e8f10cef332e0f48c6a0ed22f5fc26eab2dc19a3473dbba1fde5",
+      "bytes": 5768512,
+      "uuid_hex": null
+    }
+  }
+}

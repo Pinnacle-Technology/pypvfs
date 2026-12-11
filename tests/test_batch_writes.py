@@ -27,6 +27,9 @@ def fake_channel():
     handle.get_file_info.return_value = SimpleNamespace(size=0)
     handle.tell.return_value = 0
     handle.write.side_effect = lambda payload, size: size
+    handle.fwrite_uint8.return_value = 1
+    handle.fwrite_int64.return_value = 8
+    handle.fwrite_double.return_value = 8
     channel = SimpleNamespace(_data_file=handle, _index_file=object(),
                               _pending_block_crc=None, _write_timestamp=lambda stamp: 0,
                               UNIQUE_MARKER_BYTE=IndexedDataFile.UNIQUE_MARKER_BYTE)

@@ -155,7 +155,7 @@ except Exception as e:
     _lib = None
     _load_error = e  # Don't raise at import; _get_lib() will raise when PVFS is actually used
 
-if _lib is not None and not hasattr(_lib, "pvfs_file_uuid"):
+if _lib is not None and not all(hasattr(_lib, name) for name in ("pvfs_file_uuid", "pvfs_uuid_header", "pvfs_truncate")):
     _load_error = RuntimeError("The PVFS wrapper is outdated; rebuild/reinstall both native libraries")
     _lib = None
 
@@ -265,6 +265,10 @@ if _lib is not None:
 
     _get_lib().pvfs_file_uuid.argtypes = [ctypes.POINTER(PvfsFileWrapper), ctypes.POINTER(ctypes.c_uint8), ctypes.c_int32]
     _get_lib().pvfs_file_uuid.restype = ctypes.c_int32
+    _get_lib().pvfs_uuid_header.argtypes = [ctypes.POINTER(PvfsFileWrapper), ctypes.POINTER(ctypes.c_uint8), ctypes.c_int32]
+    _get_lib().pvfs_uuid_header.restype = ctypes.c_int32
+    _get_lib().pvfs_truncate.argtypes = [ctypes.POINTER(PvfsFileHandleWrapper), ctypes.c_int64]
+    _get_lib().pvfs_truncate.restype = ctypes.c_int32
 
     _get_lib().pvfs_overwrite.argtypes = [ctypes.POINTER(PvfsFileWrapper), ctypes.c_char_p, ctypes.c_char_p]
     _get_lib().pvfs_overwrite.restype = ctypes.c_int32
@@ -727,6 +731,19 @@ class PvfsFile:
             raise RuntimeError("Invalid or unreadable PVFS file UUID")
         return uuid.UUID(bytes=bytes(value)) if result else None
 
+    def uuid_header(self, restore=None):
+        """Read/restore the reserved 24-byte identity field for publication recovery."""
+        if restore is not None and (self.read_only or len(restore) != 24):
+            raise RuntimeError("Invalid identity restoration or read-only recording")
+        value = (ctypes.c_uint8 * 24)() if restore is None else (ctypes.c_uint8 * 24).from_buffer_copy(restore)
+        self.lock()
+        try:
+            if _get_lib().pvfs_uuid_header(self._wrapper, value, int(restore is not None)) != 0:
+                raise RuntimeError("Failed to access PVFS identity header")
+        finally:
+            self.unlock()
+        return bytes(value)
+
     def initialize_file_uuid(self):
         """Assign identity to a newly created recording. Existing identity is retained."""
         if self.read_only:
@@ -919,6 +936,13 @@ class PvfsFileHandle:
         if not self.handle:
             return -2  # PVFS_ARG_NULL
         return _get_lib().pvfs_seek(self.handle, offset)
+
+    def truncate(self, size):
+        """Shrink logical length after a failed append; allocated blocks are retained."""
+        if self._vfs is not None and self._vfs.read_only:
+            raise RuntimeError("Cannot truncate a read-only file")
+        if _get_lib().pvfs_truncate(self.handle, size) != 0:
+            raise RuntimeError("Failed to restore member length")
 
     def write(self, buffer, size):
         """Write data to the file using PVFS_write.

@@ -1,6 +1,6 @@
 # PVFS compatibility and lifecycle port plan
 
-Status: proposed implementation plan; no runtime changes in this task.
+Status: implemented; see the implementation record below for validation and limits.
 Reviewed: 2026-12-11.
 
 ## Target
@@ -28,8 +28,9 @@ display-order field.
   reading; `81e47a1` added the compaction example and associated support.
 - Sirenia's later `b28b04bab` includes overwrite archive rows; `d6bc23794` adds
   database saves only when changes require them.
-- Existing local batch-write work in `indexed_data_file.py`, tests, scripts, and
-  documentation is outside this plan and must be preserved.
+- Batch-write work in `indexed_data_file.py`, tests, scripts, and documentation
+  was subsequently committed as `15e76b3`. Preserve it and follow the integration
+  requirements in [the batch-write review](BATCH_WRITES.md#review-before-the-pvfs-lifecycle-port-2026-12-11).
 
 | Contract | Current pypvfs status | Planned action |
 | --- | --- | --- |
@@ -71,13 +72,13 @@ Source contracts to follow:
 | Experimental `PVF2`, `PVFC`, or reserved-ID compact catalogs | Continue explicit rejection; these are outside the historical/current compatibility target |
 
 Historical edit identity policy: preserve any existing header or member UUID.
-For a recording with neither, the proposed behavior is to assign a header UUID
+For a recording with neither, the implemented behavior is to assign a header UUID
 when the first real recording mutation is published, not on open. Include that
 header change in rollback/recovery alongside metadata. A member-based UUID may
 be copied to the header without changing its value; do not invent a new identity
 for an already identified recording. Existing numeric/path references stay valid;
 do not silently rewrite unrelated external rule files or analysis definitions.
-Confirm this additive behavior with current Sirenia before enabling it.
+Existing member identities are retained in place rather than automatically moved.
 
 Older applications may still read new ordinary PVFS files, but they can display
 deleted/archive rows and can clear deletion flags when rewriting metadata. Their
@@ -213,6 +214,44 @@ Executed with the repository virtual environment:
 ```
 
 Result: **101 passed, 2 skipped** in 61.06 seconds. Both skips require an external
-Sirenia reader probe. This establishes the current local regression baseline; it
-does not establish independent Sirenia interoperability or certify a fresh native
-build. No production code was changed for this plan.
+Sirenia reader probe. The subsequent batch-write review found that this plain
+virtual-environment command loads installed Python sources, so this result is an
+installed-package baseline, not verification of checkout changes. See the
+batch-write review for source-verified validation. This run does not establish
+independent Sirenia interoperability or certify a fresh native build. No
+production code was changed during the initial planning review.
+
+## Implementation record (2026-12-11)
+
+- `ExperimentDatabase.archive_and_replace_channel()` copies the complete old row
+  to a tombstoned archive ID and updates the active row, allocator and count in
+  one savepoint. Scalar replacement publishes both snapshots before switching
+  readers. Compaction now reclaims those archives through its existing rules.
+- Complete snapshot hashes drive per-member save state, including asynchronous
+  saves awaiting a later durable flush. Direct SQL/schema changes are included.
+  This deliberately retains SQLite snapshot/hash cost; it eliminates redundant
+  container writes without relying on connection-local counters.
+- Untagged historical recordings receive identity on their first changed metadata
+  publication. Native header access supports identity rollback on reported
+  failure. No-op writable opens remain byte-preserving in regression fixtures.
+- Append and final-marker checkpoints restore logical lengths, index headers and
+  CRC state on reported failure. The native shrink operation retains allocated
+  blocks. Unrecoverable append rollback disables publication and retains evidence.
+- The test runner stages checkout Python, tests and an explicit native pair,
+  bypasses pre-existing editable hooks, and checks source/native provenance.
+  CI runs the full suite against rebuilt regular and editable installations on
+  Windows/Linux and Python 3.10/3.12. Independent probes can be required with
+  `--require-sirenia-probe` rather than silently skipped.
+- `tests/fixtures/sirenia-segmented.zip` pins independent historical/current
+  segmented inputs, with sample expectations, file hashes and UUIDs in its JSON
+  manifest. The exact producer commit of this pre-existing corpus was not recorded;
+  the manifest states that limitation. Current/historical executable reader checks
+  provide separate interoperability evidence for newly written files.
+
+New failure, identity, archive, no-op-save and compaction checks are in
+`tests/test_port_contract.py`; independent fixture checks are in
+`tests/test_sirenia_fixtures.py`. The byte-for-byte scalar/batch checks remain.
+Build both native libraries before using the updated bindings. No new video/FSCV
+writer, live segmented writer, downgrade exporter, or experimental-format support
+was added. The tested commands and final results are recorded in
+`docs/PVFS_PORT_VALIDATION.md`.

@@ -3,6 +3,7 @@ from typing import List, Optional, Tuple
 import ctypes
 from pathlib import Path
 import math, struct
+import zlib
 from typing import List, Optional, Tuple
 
 from .pvfs_binding import PvfsFile, HighTime, PvfsFileHandle, PvfsFileHandleWrapper
@@ -539,13 +540,13 @@ class IndexedDataFile:
             self._data_file.fwrite_int64(0)  # reserved
 
             # 4) Write all floats and accumulate CRC for this block (written at start of next block)
-            crc_calc = CRC32()
-            for v in float_list:
-                data_bytes = struct.pack('<f', v)
-                crc_calc.append_bytes(data_bytes)
-                if self._data_file.write(data_bytes, 4) != 4:
-                    raise RuntimeError("Failed to write sample")
-            self._pending_block_crc = crc_calc.get_crc()
+            # Keep struct's float32 conversion and explicit little-endian layout,
+            # but cross the Python/native boundary once per existing data block.
+            payload = struct.pack(f'<{len(float_list)}f', *float_list)
+            if payload and self._data_file.write(payload, len(payload)) != len(payload):
+                raise RuntimeError("Failed to write sample block")
+            # zlib uses the same CRC-32 as CRC32, including zero for empty payloads.
+            self._pending_block_crc = zlib.crc32(payload)
             self._data_file.flush()
             return 0
         except Exception as e:

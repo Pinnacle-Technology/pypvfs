@@ -1,0 +1,93 @@
+{
+  "date": "2026-12-11",
+  "pypvfs_base_commit": "15e76b331fce34d02925cbeafb3a3e1053aeb337",
+  "sirenia_checkout_head_at_review": "b450bcffe",
+  "source_sha256": {
+    "src/pvfs_tools/_examples_cli.py": "38cb95869eb1de2a25a3bc14d132544a5c5bcd3601a1d5e6983378d0e484becb",
+    "src/pvfs_tools/__init__.py": "055d1abfff1af10721b5a4009c69027cbc92bb8f051c96a44ad2576ff1204c71",
+    "src/pvfs_tools/Core/compact.py": "fd8c6c18ef6e0cf8281441a8f6a5b2ed4d38970c0974e6453e2919e8ef87edaf",
+    "src/pvfs_tools/Core/CRC32.py": "f1974eb2eb88d440c9bd2e67f0afe935cdaa428e39527faa724fc4e103873fad",
+    "src/pvfs_tools/Core/indexed_data_file.py": "8cadff150a5da2b22c434cadb911f182338da133eaafdde52feecf8c5812f692",
+    "src/pvfs_tools/Core/pvfs_binding.py": "f01460205a51535b20eeb27bb693e74130e67406634f3e949fd6b5212018afbe",
+    "src/pvfs_tools/Core/pvfs_data_file.py": "a145837aa0d79fe03832ecdafee077d555f43fe9e4622a06e5e8477d9dec15d0",
+    "src/pvfs_tools/Core/segmented_data_file.py": "9f0abb1e42e0f755d9f74770a863eedbb1e19ef6922b99e3fc61f0752a578db1",
+    "src/pvfs_tools/Core/video_data_file.py": "d03ef90c1a809e94a2b4a13d9c2591503cbe5014622ea49cdda56f040ede44ae",
+    "src/pvfs_tools/Core/webm_helpers.py": "d14e1b5d1686fafb6499b583126179b8db0655076f5be690686148987b1dc73c",
+    "src/pvfs_tools/Core/_compact_recipes.py": "476ee84793154db17b7779aa5dfe5a668307cf7e575a22f2c8003e35bc50c831",
+    "src/pvfs_tools/Core/__init__.py": "328def18ee2aa4ddbd25d849bf74d3197fcda300dac1f1fb3159c0a883064a7a",
+    "src/pvfs_tools/Database/database.py": "5b7bbcc623ebb4a80a3b607840d3124465c463c8de28b56839ad6a7fb8600c99",
+    "src/pvfs_tools/Database/exceptions.py": "418bfe5aaf8c8acab9a3ec550b84da09f51180c4ed15b4a85e1ecb0132816ad5",
+    "src/pvfs_tools/Database/models.py": "3e0c7b523f7cd9ab10c621e157f054f7001b919b5157f9008de12e48e8ab1aa5",
+    "src/pvfs_tools/Database/__init__.py": "79b4c6d43d538bf9b7c5b6eeda84a733f290f6f879cba9f8482c98600a6fca6b",
+    "src/pvfs_tools/Core/pvfs_wrapper.cpp": "f161e828b1a166da89aaac862de35452ee5361eebd7fef60778360a664a14970",
+    "src/pvfs_tools/Core/pvfs.cpp": "bb53f63e71da774dc1c994f3f22cd2c87ba34529fa762b0324d29ea197e83272"
+  },
+  "binary_sha256": {
+    "E:\\newPython\\pypvfs\\build\\lifecycle-port-runtime\\pvfs_tools\\Core\\pvfs.dll": "84adbf232d8e22a2ff4461d2b5b09a2d073c48e50e9b17b669e790ee01c77adf",
+    "E:\\newPython\\pypvfs\\build\\lifecycle-port-runtime\\pvfs_tools\\Core\\pvfs_wrapper.dll": "4b8c21bb7724665ceaf39e51f477d72bdbf75e165fcd4d880b74004244dc882d",
+    "E:\\newPython\\pypvfs\\build\\lifecycle-port-linux-runtime\\pvfs_tools\\Core\\libpvfs.so": "1ed2fb64751b58f7a263b1e7fa4a988930cb95e7eb0f0e68db8e0819bab27242",
+    "E:\\newPython\\pypvfs\\build\\lifecycle-port-linux-runtime\\pvfs_tools\\Core\\libpvfs_wrapper.so": "7eefe31076d6dcb41ea88eaf1e8d4dca2719b6768c31dac6158d298f194d8ec3",
+    "E:\\newPython\\pypvfs\\build\\current-sirenia-reader\\pvfs_reader_probe.exe": "ae60f3df3321ff8515effa05812582e500d3587b05173572e22dce31f8e7b159",
+    "E:\\newPython\\pypvfs\\build\\lifecycle-port-historical-reader\\pvfs_reader_probe.exe": "8a77bf5945661cc07babcf3a35c05d28048a34eb64f95c488c576325ee29ddae",
+    "E:\\newgit\\Sirenia-Main\\sirenia-libs\\lib\\shared-release\\PinnacleLib.dll": "efbc4af1f7834b827359f09908716585fcde96fcbd3f5d03ffe01b74178df4a7",
+    "C:\\Program Files\\Pinnacle Technology Inc\\Sirenia\\Acquisition\\PinnacleLib.dll": "97cf06610a1dab6c76b8c09797cb93fc153f12a44b5ce609ce015b680b08d796"
+  },
+  "tests": {
+    "windows_final_editable": {
+      "passed": 157,
+      "skipped_optional_probes": 4
+    },
+    "windows_final_wheel_focused": {
+      "passed": 37,
+      "skipped_optional_probes": 2,
+      "seconds": 10.64
+    },
+    "linux_full_implementation": {
+      "passed": 155,
+      "skipped_optional_probes": 2
+    },
+    "linux_later_changed_code": {
+      "passed": 72,
+      "skipped_optional_probes": 2
+    },
+    "native_contract": {
+      "windows": "passed",
+      "linux": "passed"
+    },
+    "current_sirenia_selected": {
+      "passed": 21
+    },
+    "current_sirenia_fixture_upgrade": {
+      "passed": 3
+    },
+    "historical_sirenia_probes_isolated_runtime": {
+      "passed": 3
+    },
+    "linux_final_reserved_header_check": {
+      "passed": 2
+    },
+    "windows_runner_after_output_isolation": {
+      "passed": 2,
+      "skipped_optional_probes": 1
+    },
+    "linux_final_wheel_focused": {
+      "passed": 37,
+      "skipped_optional_probes": 2,
+      "seconds": 43.76
+    }
+  },
+  "notes": [
+    "Linux full and changed-code runs were supplemented by the final reserved-field short-write tests. Final wheel checks use current source and explicitly loaded packaged libraries.",
+    "Probe hashes identify tested binaries; the Sirenia checkout HEAD is not asserted to be the producer commit of every binary or archived fixture."
+  ],
+  "wheels": {
+    "pypvfs-1.0.9-py3-none-win_amd64.whl": {
+      "sha256": "c616b89fb0c07048f735e74f0c8db7c406bc1cc6aa0c6a20f74a6614fd56958e",
+      "bytes": 823076
+    },
+    "pypvfs-1.0.9-py3-none-linux_x86_64.whl": {
+      "sha256": "e24e33ff4ad4c14f9ad703d733fa93ff0d4576f528c34fba4a381a887989c728",
+      "bytes": 595008
+    }
+  }
+}

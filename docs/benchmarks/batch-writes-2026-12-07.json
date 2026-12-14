@@ -1,0 +1,224 @@
+{
+  "python": "3.12.9 | packaged by Anaconda, Inc. | (main, Feb  6 2025, 18:49:16) [MSC v.1929 64 bit (AMD64)]",
+  "platform": "Windows-11-10.0.26200-SP0",
+  "python_source": "E:\\newPython\\pypvfs\\build\\batch-write-check\\runtime\\pvfs_tools\\Core\\indexed_data_file.py",
+  "native_library": "E:\\newPython\\pypvfs\\build\\batch-write-check\\runtime\\pvfs_tools\\Core\\pvfs_wrapper.dll",
+  "native_sha256": "fb1562e04a3b660e9388c11d91f2b45a7656672ea399b395e45cf6d1407f0363",
+  "rate_per_channel": 20000,
+  "channels": 4,
+  "blocks": 3,
+  "repeats": 5,
+  "median": {
+    "scalar": {
+      "append_seconds": 1.2395692999998573,
+      "through_close_seconds": 1.9602974000008544,
+      "cpu_seconds": 1.234375
+    },
+    "batch": {
+      "append_seconds": 0.06367580000005546,
+      "through_close_seconds": 0.931381299997156,
+      "cpu_seconds": 0.15625
+    }
+  },
+  "runs": [
+    {
+      "variant": "scalar",
+      "append_seconds": 1.2997410999996646,
+      "through_close_seconds": 2.022558900000149,
+      "cpu_seconds": 1.359375,
+      "samples_per_channel": 60000,
+      "channel_hashes": {
+        "signal00.idat": "dc54aabd3744c702f3972478ae5eda37a8c124c1bd962a07369b0d2acb102265",
+        "signal00.index": "d6603958c47e78ea993c00b97fd348840ba28aceee598de3a909b67dee7aeb83",
+        "signal11.idat": "e16a14f5aab06a54c36c8b1e36ce2da32d5b943246f00ff71feef05577e54ccf",
+        "signal11.index": "d6603958c47e78ea993c00b97fd348840ba28aceee598de3a909b67dee7aeb83",
+        "signal22.idat": "964d4ed6876d0ae5418d65fcd6511e149c66dd87829f8101581852d0ddf50ec9",
+        "signal22.index": "d6603958c47e78ea993c00b97fd348840ba28aceee598de3a909b67dee7aeb83",
+        "signal33.idat": "de5f43285f28d2e3fcc5833b43b3c57832726170439f5720d1547d7ec6242af3",
+        "signal33.index": "d6603958c47e78ea993c00b97fd348840ba28aceee598de3a909b67dee7aeb83"
+      },
+      "readback_ok": true,
+      "repeat": 0
+    },
+    {
+      "variant": "batch",
+      "append_seconds": 0.06896549999873969,
+      "through_close_seconds": 0.931381299997156,
+      "cpu_seconds": 0.15625,
+      "samples_per_channel": 60000,
+      "channel_hashes": {
+        "signal00.idat": "dc54aabd3744c702f3972478ae5eda37a8c124c1bd962a07369b0d2acb102265",
+        "signal00.index": "d6603958c47e78ea993c00b97fd348840ba28aceee598de3a909b67dee7aeb83",
+        "signal11.idat": "e16a14f5aab06a54c36c8b1e36ce2da32d5b943246f00ff71feef05577e54ccf",
+        "signal11.index": "d6603958c47e78ea993c00b97fd348840ba28aceee598de3a909b67dee7aeb83",
+        "signal22.idat": "964d4ed6876d0ae5418d65fcd6511e149c66dd87829f8101581852d0ddf50ec9",
+        "signal22.index": "d6603958c47e78ea993c00b97fd348840ba28aceee598de3a909b67dee7aeb83",
+        "signal33.idat": "de5f43285f28d2e3fcc5833b43b3c57832726170439f5720d1547d7ec6242af3",
+        "signal33.index": "d6603958c47e78ea993c00b97fd348840ba28aceee598de3a909b67dee7aeb83"
+      },
+      "readback_ok": true,
+      "repeat": 0
+    },
+    {
+      "variant": "batch",
+      "append_seconds": 0.0687870000001567,
+      "through_close_seconds": 0.9033426999994845,
+      "cpu_seconds": 0.140625,
+      "samples_per_channel": 60000,
+      "channel_hashes": {
+        "signal00.idat": "dc54aabd3744c702f3972478ae5eda37a8c124c1bd962a07369b0d2acb102265",
+        "signal00.index": "d6603958c47e78ea993c00b97fd348840ba28aceee598de3a909b67dee7aeb83",
+        "signal11.idat": "e16a14f5aab06a54c36c8b1e36ce2da32d5b943246f00ff71feef05577e54ccf",
+        "signal11.index": "d6603958c47e78ea993c00b97fd348840ba28aceee598de3a909b67dee7aeb83",
+        "signal22.idat": "964d4ed6876d0ae5418d65fcd6511e149c66dd87829f8101581852d0ddf50ec9",
+        "signal22.index": "d6603958c47e78ea993c00b97fd348840ba28aceee598de3a909b67dee7aeb83",
+        "signal33.idat": "de5f43285f28d2e3fcc5833b43b3c57832726170439f5720d1547d7ec6242af3",
+        "signal33.index": "d6603958c47e78ea993c00b97fd348840ba28aceee598de3a909b67dee7aeb83"
+      },
+      "readback_ok": true,
+      "repeat": 1
+    },
+    {
+      "variant": "scalar",
+      "append_seconds": 1.256107899997005,
+      "through_close_seconds": 1.9936181999983091,
+      "cpu_seconds": 1.375,
+      "samples_per_channel": 60000,
+      "channel_hashes": {
+        "signal00.idat": "dc54aabd3744c702f3972478ae5eda37a8c124c1bd962a07369b0d2acb102265",
+        "signal00.index": "d6603958c47e78ea993c00b97fd348840ba28aceee598de3a909b67dee7aeb83",
+        "signal11.idat": "e16a14f5aab06a54c36c8b1e36ce2da32d5b943246f00ff71feef05577e54ccf",
+        "signal11.index": "d6603958c47e78ea993c00b97fd348840ba28aceee598de3a909b67dee7aeb83",
+        "signal22.idat": "964d4ed6876d0ae5418d65fcd6511e149c66dd87829f8101581852d0ddf50ec9",
+        "signal22.index": "d6603958c47e78ea993c00b97fd348840ba28aceee598de3a909b67dee7aeb83",
+        "signal33.idat": "de5f43285f28d2e3fcc5833b43b3c57832726170439f5720d1547d7ec6242af3",
+        "signal33.index": "d6603958c47e78ea993c00b97fd348840ba28aceee598de3a909b67dee7aeb83"
+      },
+      "readback_ok": true,
+      "repeat": 1
+    },
+    {
+      "variant": "scalar",
+      "append_seconds": 1.1589530000019295,
+      "through_close_seconds": 1.899646500001836,
+      "cpu_seconds": 1.234375,
+      "samples_per_channel": 60000,
+      "channel_hashes": {
+        "signal00.idat": "dc54aabd3744c702f3972478ae5eda37a8c124c1bd962a07369b0d2acb102265",
+        "signal00.index": "d6603958c47e78ea993c00b97fd348840ba28aceee598de3a909b67dee7aeb83",
+        "signal11.idat": "e16a14f5aab06a54c36c8b1e36ce2da32d5b943246f00ff71feef05577e54ccf",
+        "signal11.index": "d6603958c47e78ea993c00b97fd348840ba28aceee598de3a909b67dee7aeb83",
+        "signal22.idat": "964d4ed6876d0ae5418d65fcd6511e149c66dd87829f8101581852d0ddf50ec9",
+        "signal22.index": "d6603958c47e78ea993c00b97fd348840ba28aceee598de3a909b67dee7aeb83",
+        "signal33.idat": "de5f43285f28d2e3fcc5833b43b3c57832726170439f5720d1547d7ec6242af3",
+        "signal33.index": "d6603958c47e78ea993c00b97fd348840ba28aceee598de3a909b67dee7aeb83"
+      },
+      "readback_ok": true,
+      "repeat": 2
+    },
+    {
+      "variant": "batch",
+      "append_seconds": 0.06367580000005546,
+      "through_close_seconds": 0.6990923999983352,
+      "cpu_seconds": 0.140625,
+      "samples_per_channel": 60000,
+      "channel_hashes": {
+        "signal00.idat": "dc54aabd3744c702f3972478ae5eda37a8c124c1bd962a07369b0d2acb102265",
+        "signal00.index": "d6603958c47e78ea993c00b97fd348840ba28aceee598de3a909b67dee7aeb83",
+        "signal11.idat": "e16a14f5aab06a54c36c8b1e36ce2da32d5b943246f00ff71feef05577e54ccf",
+        "signal11.index": "d6603958c47e78ea993c00b97fd348840ba28aceee598de3a909b67dee7aeb83",
+        "signal22.idat": "964d4ed6876d0ae5418d65fcd6511e149c66dd87829f8101581852d0ddf50ec9",
+        "signal22.index": "d6603958c47e78ea993c00b97fd348840ba28aceee598de3a909b67dee7aeb83",
+        "signal33.idat": "de5f43285f28d2e3fcc5833b43b3c57832726170439f5720d1547d7ec6242af3",
+        "signal33.index": "d6603958c47e78ea993c00b97fd348840ba28aceee598de3a909b67dee7aeb83"
+      },
+      "readback_ok": true,
+      "repeat": 2
+    },
+    {
+      "variant": "batch",
+      "append_seconds": 0.06307849999939208,
+      "through_close_seconds": 1.017673399997875,
+      "cpu_seconds": 0.1875,
+      "samples_per_channel": 60000,
+      "channel_hashes": {
+        "signal00.idat": "dc54aabd3744c702f3972478ae5eda37a8c124c1bd962a07369b0d2acb102265",
+        "signal00.index": "d6603958c47e78ea993c00b97fd348840ba28aceee598de3a909b67dee7aeb83",
+        "signal11.idat": "e16a14f5aab06a54c36c8b1e36ce2da32d5b943246f00ff71feef05577e54ccf",
+        "signal11.index": "d6603958c47e78ea993c00b97fd348840ba28aceee598de3a909b67dee7aeb83",
+        "signal22.idat": "964d4ed6876d0ae5418d65fcd6511e149c66dd87829f8101581852d0ddf50ec9",
+        "signal22.index": "d6603958c47e78ea993c00b97fd348840ba28aceee598de3a909b67dee7aeb83",
+        "signal33.idat": "de5f43285f28d2e3fcc5833b43b3c57832726170439f5720d1547d7ec6242af3",
+        "signal33.index": "d6603958c47e78ea993c00b97fd348840ba28aceee598de3a909b67dee7aeb83"
+      },
+      "readback_ok": true,
+      "repeat": 3
+    },
+    {
+      "variant": "scalar",
+      "append_seconds": 1.2395692999998573,
+      "through_close_seconds": 1.849441599999409,
+      "cpu_seconds": 1.234375,
+      "samples_per_channel": 60000,
+      "channel_hashes": {
+        "signal00.idat": "dc54aabd3744c702f3972478ae5eda37a8c124c1bd962a07369b0d2acb102265",
+        "signal00.index": "d6603958c47e78ea993c00b97fd348840ba28aceee598de3a909b67dee7aeb83",
+        "signal11.idat": "e16a14f5aab06a54c36c8b1e36ce2da32d5b943246f00ff71feef05577e54ccf",
+        "signal11.index": "d6603958c47e78ea993c00b97fd348840ba28aceee598de3a909b67dee7aeb83",
+        "signal22.idat": "964d4ed6876d0ae5418d65fcd6511e149c66dd87829f8101581852d0ddf50ec9",
+        "signal22.index": "d6603958c47e78ea993c00b97fd348840ba28aceee598de3a909b67dee7aeb83",
+        "signal33.idat": "de5f43285f28d2e3fcc5833b43b3c57832726170439f5720d1547d7ec6242af3",
+        "signal33.index": "d6603958c47e78ea993c00b97fd348840ba28aceee598de3a909b67dee7aeb83"
+      },
+      "readback_ok": true,
+      "repeat": 3
+    },
+    {
+      "variant": "scalar",
+      "append_seconds": 1.1941090000000258,
+      "through_close_seconds": 1.9602974000008544,
+      "cpu_seconds": 1.21875,
+      "samples_per_channel": 60000,
+      "channel_hashes": {
+        "signal00.idat": "dc54aabd3744c702f3972478ae5eda37a8c124c1bd962a07369b0d2acb102265",
+        "signal00.index": "d6603958c47e78ea993c00b97fd348840ba28aceee598de3a909b67dee7aeb83",
+        "signal11.idat": "e16a14f5aab06a54c36c8b1e36ce2da32d5b943246f00ff71feef05577e54ccf",
+        "signal11.index": "d6603958c47e78ea993c00b97fd348840ba28aceee598de3a909b67dee7aeb83",
+        "signal22.idat": "964d4ed6876d0ae5418d65fcd6511e149c66dd87829f8101581852d0ddf50ec9",
+        "signal22.index": "d6603958c47e78ea993c00b97fd348840ba28aceee598de3a909b67dee7aeb83",
+        "signal33.idat": "de5f43285f28d2e3fcc5833b43b3c57832726170439f5720d1547d7ec6242af3",
+        "signal33.index": "d6603958c47e78ea993c00b97fd348840ba28aceee598de3a909b67dee7aeb83"
+      },
+      "readback_ok": true,
+      "repeat": 4
+    },
+    {
+      "variant": "batch",
+      "append_seconds": 0.06015789999946719,
+      "through_close_seconds": 1.068877000001521,
+      "cpu_seconds": 0.171875,
+      "samples_per_channel": 60000,
+      "channel_hashes": {
+        "signal00.idat": "dc54aabd3744c702f3972478ae5eda37a8c124c1bd962a07369b0d2acb102265",
+        "signal00.index": "d6603958c47e78ea993c00b97fd348840ba28aceee598de3a909b67dee7aeb83",
+        "signal11.idat": "e16a14f5aab06a54c36c8b1e36ce2da32d5b943246f00ff71feef05577e54ccf",
+        "signal11.index": "d6603958c47e78ea993c00b97fd348840ba28aceee598de3a909b67dee7aeb83",
+        "signal22.idat": "964d4ed6876d0ae5418d65fcd6511e149c66dd87829f8101581852d0ddf50ec9",
+        "signal22.index": "d6603958c47e78ea993c00b97fd348840ba28aceee598de3a909b67dee7aeb83",
+        "signal33.idat": "de5f43285f28d2e3fcc5833b43b3c57832726170439f5720d1547d7ec6242af3",
+        "signal33.index": "d6603958c47e78ea993c00b97fd348840ba28aceee598de3a909b67dee7aeb83"
+      },
+      "readback_ok": true,
+      "repeat": 4
+    }
+  ],
+  "all_channel_streams_byte_identical": true,
+  "date": "2026-12-07",
+  "branch": "Add_pvfs_batch_writes",
+  "base_commit": "a69afe3cf22e4d3b59156658f3caf382f6eaeab1",
+  "writer_sha256": "c8c1fb161aeedddf3f8712f546940f97076dbc30e0575d9d6d9c18b5871912fa",
+  "native_hashes": {
+    "pvfs.dll": "4b08fea8932c1f10f43920d4e5320f1b8a0aa620ed6b8d11c8654a206876ec40",
+    "pvfs_wrapper.dll": "fb1562e04a3b660e9388c11d91f2b45a7656672ea399b395e45cf6d1407f0363"
+  }
+}

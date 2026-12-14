@@ -1,0 +1,74 @@
+{
+  "python": "3.12.9 | packaged by Anaconda, Inc. | (main, Feb  6 2025, 18:49:16) [MSC v.1929 64 bit (AMD64)]",
+  "platform": "Windows-11-10.0.26200-SP0",
+  "python_source": "E:\\newPython\\pypvfs\\build\\checkout-tests-hulqf8mq\\pvfs_tools\\Core\\indexed_data_file.py",
+  "native_library": "E:\\newPython\\pypvfs\\build\\checkout-tests-hulqf8mq\\pvfs_tools\\Core\\pvfs_wrapper.dll",
+  "native_sha256": "4b8c21bb7724665ceaf39e51f477d72bdbf75e165fcd4d880b74004244dc882d",
+  "native_hashes": {
+    "pvfs.dll": "84adbf232d8e22a2ff4461d2b5b09a2d073c48e50e9b17b669e790ee01c77adf",
+    "pvfs_wrapper.dll": "4b8c21bb7724665ceaf39e51f477d72bdbf75e165fcd4d880b74004244dc882d"
+  },
+  "writer_sha256": "8cadff150a5da2b22c434cadb911f182338da133eaafdde52feecf8c5812f692",
+  "batch_samples": 600000,
+  "index_seconds": 10,
+  "memory_run": {
+    "variant": "batch",
+    "append_seconds": 0.109953699997277,
+    "through_close_seconds": 1.207025199997588,
+    "cpu_seconds": 0.171875,
+    "samples_per_channel": 600000,
+    "channel_hashes": {
+      "signal00.idat": "b03e46a936348e78ffda8ac7d73f886cfc81390090f035b88e3342ffd871b6fe",
+      "signal00.index": "77eee37b0caa43ee6bde8860e5801b06f797fc1a51f00f513d7205ad2edbe399"
+    },
+    "readback_ok": true,
+    "peak_traced_append_bytes": 19208532
+  },
+  "rate_per_channel": 200000,
+  "channels": 1,
+  "blocks": 3,
+  "repeats": 1,
+  "median": {
+    "scalar": {
+      "append_seconds": 2.7193224000002374,
+      "through_close_seconds": 3.8269280000022263,
+      "cpu_seconds": 2.734375
+    },
+    "batch": {
+      "append_seconds": 0.10715580000396585,
+      "through_close_seconds": 1.3146052000010968,
+      "cpu_seconds": 0.171875
+    }
+  },
+  "runs": [
+    {
+      "variant": "scalar",
+      "append_seconds": 2.7193224000002374,
+      "through_close_seconds": 3.8269280000022263,
+      "cpu_seconds": 2.734375,
+      "samples_per_channel": 600000,
+      "channel_hashes": {
+        "signal00.idat": "b03e46a936348e78ffda8ac7d73f886cfc81390090f035b88e3342ffd871b6fe",
+        "signal00.index": "77eee37b0caa43ee6bde8860e5801b06f797fc1a51f00f513d7205ad2edbe399"
+      },
+      "readback_ok": true,
+      "peak_traced_append_bytes": null,
+      "repeat": 0
+    },
+    {
+      "variant": "batch",
+      "append_seconds": 0.10715580000396585,
+      "through_close_seconds": 1.3146052000010968,
+      "cpu_seconds": 0.171875,
+      "samples_per_channel": 600000,
+      "channel_hashes": {
+        "signal00.idat": "b03e46a936348e78ffda8ac7d73f886cfc81390090f035b88e3342ffd871b6fe",
+        "signal00.index": "77eee37b0caa43ee6bde8860e5801b06f797fc1a51f00f513d7205ad2edbe399"
+      },
+      "readback_ok": true,
+      "peak_traced_append_bytes": null,
+      "repeat": 0
+    }
+  ],
+  "all_channel_streams_byte_identical": true
+}

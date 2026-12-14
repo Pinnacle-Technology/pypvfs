@@ -107,6 +107,36 @@ static int64_t seek_descriptor(int fd, int64_t offset, int origin) {
 #endif
 }
 
+// Recovery restores only the reserved identity field through the owned descriptor.
+WRAPPER_DLL_EXPORT int32_t pvfs_uuid_header(PvfsFileWrapper* vfs, uint8_t* bytes, int32_t write) {
+    if (!vfs || !vfs->ptr || !bytes) return pvfs::PVFS_ARG_NULL;
+    auto& file = vfs->ptr;
+    if (file->tableLoc < pvfs::PVFS_HEADER_SIZE) return pvfs::PVFS_ERROR;
+    const auto position = seek_descriptor(file->fd, 0, SEEK_CUR);
+    if (position < 0) return pvfs::PVFS_ERROR;
+    int result = pvfs::PVFS_ERROR;
+    if (seek_descriptor(file->fd, pvfs::PVFS_HEADER_FILE_UUID_OFFSET, SEEK_SET) >= 0) {
+        const auto count = write ? pvfs::p_write(file->fd, bytes, 24) : pvfs::p_read(file->fd, bytes, 24);
+        if (count == 24) result = pvfs::PVFS_OK;
+    }
+    if (seek_descriptor(file->fd, position, SEEK_SET) < 0) return pvfs::PVFS_ERROR;
+    return result;
+}
+
+// Logical shrink for append rollback. Keep allocated blocks/tree mappings for reuse;
+// reclaiming physical storage belongs to compact-copy, not error recovery.
+WRAPPER_DLL_EXPORT int32_t pvfs_truncate(PvfsFileHandleWrapper* handle, int64_t size) {
+    if (!handle || !handle->ptr) return pvfs::PVFS_ARG_NULL;
+    auto& file = handle->ptr;
+    if (size < 0 || size > file->info.size) return pvfs::PVFS_ERROR;
+    if (pvfs::PVFS_flush(file) != pvfs::PVFS_OK) return pvfs::PVFS_ERROR;
+    if (pvfs::PVFS_seek(file, size) < 0) return pvfs::PVFS_ERROR;
+    file->info.size = size;
+    file->data->count = file->dataAddress;
+    file->dirty = pvfs::PVFS_DIRTY;
+    return pvfs::PVFS_flush(file);
+}
+
 WRAPPER_DLL_EXPORT int32_t pvfs_file_uuid(PvfsFileWrapper* vfs, uint8_t* bytes, int32_t write) {
     if (!vfs || !vfs->ptr || !bytes) return pvfs::PVFS_ARG_NULL;
     if (write && std::all_of(bytes, bytes + 16, [](uint8_t b) { return b == 0; }))

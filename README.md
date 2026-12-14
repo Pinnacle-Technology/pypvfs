@@ -97,6 +97,10 @@ MinGW installs include matching runtime DLLs from the compiler's directory.
 The Sirenia lifecycle bindings also require rebuilding the wrapper for file UUID
 access. `PvfsDataFile` supports persistent channel IDs, soft deletion, staged
 scalar replacement and segmented reads while retaining the ordinary PVFS format.
+The current writer reads historical and current recordings and writes the current
+Sirenia layout. Replacements archive the previous payload as a deleted catalog
+row, and unchanged metadata is not republished. Batched append recovery requires
+rebuilding both native libraries; older wrappers are rejected at load time.
 See [compatibility and channel lifecycle](docs/USAGE.md#sirenia-compatibility-and-channel-lifecycle)
 for old-reader behavior, recovery, and supported operations. The
 [`pvfs_compact_cli` example](docs/USAGE.md#physically-remove-soft-deleted-channels)

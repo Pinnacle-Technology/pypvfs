@@ -568,6 +568,53 @@ class ExperimentDatabase:
                 raise
         return True
 
+    def archive_and_replace_channel(self, channel_id, old_stem, new_stem, start, end):
+        """Archive every old catalog column and update the active row in one savepoint."""
+        table = 'experiment_channel_information_table'
+        with self.session() as session:
+            rows = self._catalog(session)
+            archive_id = self._next_id(session, rows)
+            if (type(channel_id) is not int or not 0 <= channel_id < len(rows)
+                    or rows[channel_id]['filename'] != old_stem
+                    or rows[channel_id].get('is_deleted') == 1
+                    or old_stem == new_stem or any(r['filename'] == new_stem for r in rows)):
+                raise TableError('Selected channel storage has changed')
+            original = rows[channel_id]
+            base = f"{original['name']} [overwritten {archive_id}]"
+            name, suffix = base, 0
+            names = {r['name'] for r in rows}
+            while name in names:
+                suffix += 1
+                name = f'{base}_{suffix}'
+            session.connection().exec_driver_sql('SAVEPOINT channel_replacement')
+            try:
+                columns = [r[1] for r in session.execute(text(f'PRAGMA table_info({table})'))]
+                if 'is_deleted' not in columns:
+                    session.execute(text(f'ALTER TABLE {table} ADD COLUMN is_deleted INTEGER NOT NULL DEFAULT 0 CHECK(is_deleted IN (0,1))'))
+                    columns.append('is_deleted')
+                quoted = ['"' + c.replace('"', '""') + '"' for c in columns]
+                values = [':archive_id' if c == 'id' else ':archive_name' if c == 'name'
+                          else '1' if c == 'is_deleted' else q for c, q in zip(columns, quoted)]
+                # Driver parameters avoid interpreting colons in extension-column names.
+                session.connection().exec_driver_sql(
+                    f"INSERT INTO {table} ({','.join(quoted)}) SELECT {','.join(values)} FROM {table} WHERE id=:id",
+                    dict(archive_id=archive_id, archive_name=name, id=channel_id))
+                result = session.execute(text(f'UPDATE {table} SET filename=:stem, is_deleted=0, start_time_seconds=:s, start_time_sub_seconds=:ss, end_time_seconds=:e, end_time_sub_seconds=:es WHERE id=:id AND filename=:old'),
+                    dict(stem=new_stem, s=start.seconds, ss=start.subseconds, e=end.seconds, es=end.subseconds, id=channel_id, old=old_stem))
+                if result.rowcount != 1:
+                    raise TableError('Channel changed during replacement')
+                self._store_sequence(session, archive_id)
+                result = session.execute(text('UPDATE experiment_information_table SET num_channels=:new WHERE num_channels=:old'),
+                                         dict(new=archive_id + 1, old=archive_id))
+                if result.rowcount != 1:
+                    raise TableError('Channel count changed during replacement')
+                session.connection().exec_driver_sql('RELEASE channel_replacement')
+            except Exception:
+                session.connection().exec_driver_sql('ROLLBACK TO channel_replacement')
+                session.connection().exec_driver_sql('RELEASE channel_replacement')
+                raise
+        return archive_id
+
     def get_channel_annotations(self, channel_id: int) -> List[Annotation]:
         """Get all annotations for a specific channel.
         

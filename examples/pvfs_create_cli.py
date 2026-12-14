@@ -202,7 +202,7 @@ def create_pvfs_file(output_file="output.pvfs", frequency=2.0, sample_rate=400, 
         return False
 
 def main():
-    parser = argparse.ArgumentParser(description="Create a PVFS file with simulated EEG data")
+    parser = argparse.ArgumentParser(description="Create a current Sirenia-compatible PVFS recording with a UUID and simulated EEG data")
     parser.add_argument("--output", "-o", default="output.pvfs", 
                        help="Output PVFS file path (default: output.pvfs)")
     parser.add_argument("--frequency", "-f", type=float, default=2.0,

@@ -221,6 +221,9 @@ def test_database_commits_once_per_entry(tmp_path, monkeypatch):
     try:
         monkeypatch.setattr(binding.PvfsFileHandle, "flush", flush)
         assert data._save_database()
+        assert flags == []
+        assert data.set_experiment_info('changed')
+        assert data._save_database()
         assert flags == [True, True]
         flags.clear()
         assert data._save_database(commit=False)

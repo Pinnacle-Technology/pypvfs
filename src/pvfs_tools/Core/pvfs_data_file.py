@@ -12,6 +12,7 @@ import math
 from sqlalchemy import text
 import time
 import uuid
+import hashlib
 from pathlib import Path
 from typing import Optional, List, Dict, Any
 from datetime import datetime
@@ -52,6 +53,7 @@ class PvfsDataFile:
         self._unique_id = str(uuid.uuid4())
         self._mutation_lock = threading.RLock()
         self._file_uuid = None
+        self._saved_revisions = {}
         self._sources = {}
         self._segments = []
         self._ancestors = set()
@@ -234,6 +236,7 @@ class PvfsDataFile:
                 self._pvfs = None
 
             self._file_uuid = None
+            self._saved_revisions.clear()
             return True
 
         except Exception as e:
@@ -252,6 +255,7 @@ class PvfsDataFile:
         """
         if self._read_only:
             return
+        metadata_channels = []
         # Flush indexed data files
         for indexed_file in self._indexed_data_files.values():
             if indexed_file:
@@ -259,9 +263,12 @@ class PvfsDataFile:
         # Only edited streams contribute metadata updates. Merely opening a
         # historical file must not rewrite its channel type or original index.
         if self._database:
+            changed_channels = False
             for channel_id, channel in self._indexed_data_files.items():
-                if not getattr(channel, '_has_appended_this_session', False):
+                if not getattr(channel, '_metadata_dirty', False):
                     continue
+                changed_channels = True
+                metadata_channels.append(channel)
                 with self._database.session() as session:
                     start, end = channel.get_start_time(), channel.get_end_time()
                     session.execute(text("UPDATE experiment_channel_information_table SET start_time_seconds=:s, start_time_sub_seconds=:ss, end_time_seconds=:e, end_time_sub_seconds=:es WHERE id=:id"),
@@ -269,12 +276,14 @@ class PvfsDataFile:
             rows = self._database.get_channels(include_deleted=True)
             starts = [r.start_time for r in rows if r.start_time is not None and r.start_time.to_seconds() != 0]
             ends = [r.end_time for r in rows if r.end_time is not None]
-            if starts:
+            if starts and changed_channels:
                 self._database.update_experiment_start_time(min(starts, key=lambda t: t.to_seconds()))
-            if ends:
+            if ends and changed_channels:
                 self._database.update_experiment_end_time(max(ends, key=lambda t: t.to_seconds()))
         if not self._save_database(commit=synchronous):
             raise RuntimeError("Failed to save the PVFS database")
+        for channel in metadata_channels:
+            channel._metadata_dirty = False
 
     
     def _discard(self):
@@ -309,7 +318,11 @@ class PvfsDataFile:
         working = directory / 'working.db3'
         members = [self.EXPERIMENT_DB_FILENAME, self.EXPERIMENT_DB_BACKUP_FILENAME]
         attempted = False
+        saved_revisions = self._saved_revisions.copy()
+        identity = self._pvfs.uuid_header()
+        file_uuid = self._file_uuid
         try:
+            (directory / 'uuid-header.bin').write_bytes(identity)
             self._database.save_to_file(str(working))
             for member in members:
                 self._pvfs.extract(member, str(directory / member))
@@ -330,6 +343,9 @@ class PvfsDataFile:
                             handle.flush(commit=True)
                         finally:
                             handle.close()
+                    self._pvfs.uuid_header(identity)
+                    self._file_uuid = file_uuid
+                self._saved_revisions = saved_revisions
             except Exception as recovery:
                 self.recovery_directory = str(directory)
                 self._read_only = True
@@ -541,13 +557,10 @@ class PvfsDataFile:
                 candidate.flush(True)
                 def publish():
                     self._guard_channel(channel_id, row.filename)
-                    with self._database.session() as session:
-                        start, end = candidate.get_start_time(), candidate.get_end_time()
-                        result = session.execute(text("UPDATE experiment_channel_information_table SET filename=:stem, start_time_seconds=:s, start_time_sub_seconds=:ss, end_time_seconds=:e, end_time_sub_seconds=:es WHERE id=:id AND filename=:old"),
-                            dict(stem=stem, id=channel_id, old=row.filename, s=start.seconds, ss=start.subseconds, e=end.seconds, es=end.subseconds))
-                        if result.rowcount != 1:
-                            raise RuntimeError("Channel changed during replacement")
+                    return self._database.archive_and_replace_channel(channel_id, row.filename,
+                        stem, candidate.get_start_time(), candidate.get_end_time())
                 self._publish_metadata(publish)
+                candidate._metadata_dirty = False
             except Exception:
                 if candidate:
                     candidate.close()
@@ -652,9 +665,27 @@ class PvfsDataFile:
         with self._database.session() as session:
             if session.execute(text("PRAGMA integrity_check")).scalar() != 'ok':
                 return False
+        # Establish the loaded state without normalizing historical member names or
+        # repairing an intentionally independent backup on a no-op writable open.
+        with tempfile.TemporaryDirectory(prefix='pvfs_revision_') as directory:
+            snapshot = Path(directory) / 'snapshot.db3'
+            self._database.save_to_file(str(snapshot))
+            revision = self._snapshot_revision(snapshot)
+        self._saved_revisions = {name: (revision, True) for name in
+                                (self.EXPERIMENT_DB_FILENAME, self.EXPERIMENT_DB_BACKUP_FILENAME)}
         return True
 
-    def _save_database(self, targets: Optional[list[str]] = None, *, commit: bool = True) -> bool:
+    @staticmethod
+    def _snapshot_revision(path):
+        # SQLite backup includes schema, triggers, views, direct SQL edits and WAL.
+        # Hash the snapshot, not a connection-local change counter (pool unsafe).
+        digest = hashlib.sha256()
+        with open(path, 'rb') as source:
+            for block in iter(lambda: source.read(1024 * 1024), b''):
+                digest.update(block)
+        return digest.digest()
+
+    def _save_database(self, targets: Optional[list[str]] = None, *, commit: bool = True, force: bool = False) -> bool:
         """Replace primary then backup from one snapshot, stopping on the first failure."""
         if self._read_only:
             return True
@@ -664,30 +695,58 @@ class PvfsDataFile:
         # 1) Make the working DB durable, then produce a snapshot file (same dir as PVFS)
         temp_dir = Path(self._filepath).parent if self._filepath else Path.cwd()
         snapshot_path = str(temp_dir / f"temp_snapshot_{self._unique_id}.db3")
+        original_identity = None
+        previous_uuid = self._file_uuid
         try:
             if not self._database.save_to_file(snapshot_path):
                 return False
             if os.path.getsize(snapshot_path) == 0:
                 return False
+            revision = self._snapshot_revision(snapshot_path)
+            changed = force or any(self._saved_revisions.get(name, (None, False))[0] != revision for name in targets)
+            if changed and self._file_uuid is None:
+                original_identity = self._pvfs.uuid_header()
+                self._file_uuid = self._pvfs.initialize_file_uuid()
 
             # Serialize both replacements with channel operations using the same
             # native lock. Keep the snapshot until the core has read both copies.
             self._pvfs.lock()
             try:
                 for name in targets:
-                    if self._pvfs.overwrite(name, snapshot_path, lock=False) != 0:
-                        return False
-                    if commit:
+                    saved, durable = self._saved_revisions.get(name, (None, False))
+                    if force or saved != revision:
+                        if self._pvfs.overwrite(name, snapshot_path, lock=False) != 0:
+                            raise RuntimeError('Failed to replace database snapshot')
+                        durable = False
+                    if commit and not durable:
                         handle = self._pvfs.fopen(name)
                         try:
                             if handle.flush(commit=True) != 0:
-                                return False
+                                raise RuntimeError('Failed to commit database snapshot')
                         finally:
                             handle.close()
+                        durable = True
+                    self._saved_revisions[name] = (revision, durable)
                 return True
             finally:
                 self._pvfs.unlock()
         except Exception as e:
+            if original_identity is not None:
+                try:
+                    self._pvfs.uuid_header(original_identity)
+                    self._file_uuid = previous_uuid
+                    # Retrying must also retry identity publication, even if one
+                    # metadata member was successfully written before the failure.
+                    self._saved_revisions.clear()
+                except Exception as recovery:
+                    directory = Path(tempfile.mkdtemp(prefix='pvfs_recovery_', dir=temp_dir))
+                    (directory / 'uuid-header.bin').write_bytes(original_identity)
+                    if Path(snapshot_path).exists():
+                        import shutil
+                        shutil.copyfile(snapshot_path, directory / 'pending.db3')
+                    self.recovery_directory = str(directory)
+                    self._read_only = True
+                    raise RuntimeError(f'Identity restoration failed; recovery retained at {directory}: {recovery}') from e
             print(f"Error saving PVFS database: {e}")
             return False
         finally:

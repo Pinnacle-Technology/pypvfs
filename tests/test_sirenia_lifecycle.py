@@ -185,7 +185,7 @@ def test_failed_publication_restores_primary_backup_and_channel(tmp_path, monkey
         nonlocal calls
         if name == data.EXPERIMENT_DB_BACKUP_FILENAME:
             calls += 1
-            if calls == 2:  # First save is the pre-mutation flush.
+            if calls == 1:  # Unchanged pre-mutation flush no longer publishes.
                 raise RuntimeError('injected backup write failure')
         return original(name, filename, **kwargs)
     with monkeypatch.context() as patch:
@@ -218,7 +218,7 @@ def test_replacement_keeps_identity_and_unknown_metadata(tmp_path):
     old_bytes = member(data._pvfs, 'signal00.idat')
     data.replace_channel(0, HighTime(1000, 0.0), [42.0] * 8, expected_storage='signal00')
     assert data.file_uuid == identity
-    assert rows(data, 'SELECT id,future FROM experiment_channel_information_table') == [(0, 'preserved')]
+    assert rows(data, 'SELECT id,future FROM experiment_channel_information_table ORDER BY id') == [(0, 'preserved'), (1, 'preserved')]
     assert member(data._pvfs, 'signal00.idat') == old_bytes
     with pytest.raises(RuntimeError):
         stale.append(HighTime(1005, 0.0), 9)
@@ -376,7 +376,7 @@ def test_recovery_failure_retains_snapshots_and_disables_writes(tmp_path, monkey
         nonlocal backups
         if name == data.EXPERIMENT_DB_BACKUP_FILENAME:
             backups += 1
-            if backups >= 2:
+            if backups >= 1:
                 raise RuntimeError('persistent storage failure')
         return original(name, path, **kwargs)
     with monkeypatch.context() as patch:

@@ -60,6 +60,14 @@ historical recording does not assign a UUID or add lifecycle columns. The earlie
 `pvfs.file_uuid` member is also understood. `file_uuid` returns a `uuid.UUID` or
 `None`; a byte copy retains identity. Experimental `PVFC`/`PVF2` formats are rejected.
 
+The recording writer targets the current Sirenia layout; there is no legacy
+output switch. On the first metadata publication after editing an untagged
+historical recording, it adds a header UUID. An existing header/member UUID is
+retained. Merely opening, flushing, and closing a writable recording does not
+upgrade it. UUID publication failures restore the prior identity where possible;
+unsaved ordinary edits remain available for retry. No external rule or analysis
+files are rewritten. The generic low-level `PvfsFile` API remains a container API.
+
 Use numeric database channel IDs for persistent references. These are zero-based;
 Sirenia's application handles are one-based. A display name or an internal storage
 stem is not a channel ID. Names remain convenient for unambiguous lookup.
@@ -102,7 +110,11 @@ deleted names remain reserved. The persisted count includes deleted rows.
 `replace_channel(id, start_time, values, expected_storage=stem)` stages scalar
 samples in new members and publishes their mapping at the same ID. It preserves
 the label, file identity and unknown metadata. It currently supports local indexed
-channels in self-contained recordings. Previous members remain allocated.
+channels in self-contained recordings. Each successful replacement copies the
+old catalog row to a new, soft-deleted archive ID, with a unique
+`name [overwritten ID]` label. All original catalog columns are preserved in the
+archive. The active row keeps its ID and SQLite rowid; the count and allocator
+include archives. Previous members remain allocated until compaction.
 Retained channel objects cannot write after deletion or replacement. Callers must
 serialize concurrent operations on a recording, as for the underlying PVFS API.
 
@@ -112,6 +124,21 @@ database and both stored snapshots after a recoverable error. It is not atomic
 against power loss. If restoration also fails, writes are disabled and
 `recovery_directory` identifies retained copies for recovery; the exception includes
 that path. Ordinary `flush()`/`close()` retain their existing retry behavior.
+
+Metadata saves compare complete SQLite snapshot hashes, including direct SQL and
+schema changes. An unchanged flush does not rewrite either embedded database.
+A later synchronous flush still commits members last saved asynchronously.
+Changed samples/indexes are flushed independently of metadata. Snapshotting and
+hashing still take time proportional to database size, even on a no-op save.
+
+Indexed appends pack one float32 payload per existing timestamp block. A bounded
+checkpoint retains the prior member lengths and 1000-byte index header. A reported
+conversion/write failure restores those logical lengths, header and CRC state;
+`append_block()` returns `-1` after successful recovery, and the caller may retry.
+Allocated blocks are retained for reuse. If rollback fails, the channel refuses
+further appends and flushes, and `channel.recovery_directory` points to the retained
+header/checkpoint evidence. This is recovery from reported errors, not a power-loss
+transaction. Callers must still serialize operations on the recording.
 
 Segmented masters route indexed and video reads by channel ID and member time
 ranges, checking optional `header_file_uuid`/`file_uuid` identities. The master
@@ -157,8 +184,9 @@ channels receive dense IDs (indexed channels before video), and supported local
 metadata references are translated. The result receives a new recording UUID and
 a fresh channel allocator, matching Sirenia's ordinary compact-copy format.
 References saved outside this recording still refer to its previous identity.
-Retained payloads are copied byte for byte, without re-encoding. Detached indexed
-payloads from earlier replacements are retained because they have no delete flag.
+Retained payloads are copied byte for byte, without re-encoding. Archived payloads
+from current replacements can be reclaimed. Detached indexed payloads from
+earlier replacements are retained because they have no delete flag.
 
 This example supports self-contained recordings with basic channel/annotation,
 device, recording and scoring metadata. It rejects segmented masters, external
